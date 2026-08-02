@@ -1,0 +1,23 @@
+# Python 缓存与编译产物
+__pycache__/
+*.py[cod]
+
+# 测试与覆盖率产物
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# 本地环境与运行日志
+.env
+.env.*
+!.env.example
+!.env.template
+*.log
+
+# IDE 配置
+.idea/
+.vscode/
+
+# 本地智能体协作指南
+/AGENTS.md

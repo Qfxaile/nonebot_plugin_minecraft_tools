@@ -1,0 +1,166 @@
+# nonebot-plugin-minecraft-tools
+
+`nonebot-plugin-minecraft-tools` 是一个用于连接 Minecraft 鹊桥服务与 QQ 的
+NoneBot2 插件，提供命令翻译、玩家状态监控和群内状态查询。
+
+插件模块位于 `src/plugins/nonebot_plugin_minecraft_tools/`，由 NoneBot 的
+`plugin_dirs = ["src/plugins"]` 配置自动发现。
+
+## 功能
+
+- 监听 `PlayerCommandEvent`，将玩家执行的命令翻译为中文后转发到 QQ 群。
+- 监听 `PlayerJoinEvent` 和 `PlayerQuitEvent`，实时维护玩家状态并推送变化。
+- 默认每 5 秒通过 RCON `list` 命令轮询在线人数和玩家名单。
+- 轮询发现人数、名单或服务可用性变化时主动推送状态。
+- QQ 消息发送失败时进入独立群队列，按顺序持续重试直至成功。
+- 在目标 QQ 群使用 `/MC状态` 查询服务器状态。
+- 支持多个 Minecraft 服务器映射到不同 QQ 群。
+
+## 鹊桥要求
+
+Minecraft 服务端需要安装并连接鹊桥，同时开启以下事件订阅：
+
+- `player_command`
+- `player_join`
+- `player_quit`
+
+轮询、断线补偿和完整玩家名单依赖鹊桥允许执行 `list` 命令。如果命令执行失败或无法解析在线人数，轮询会将服务视为失效，并主动通知一次；后续恢复时再通知一次。
+
+## 配置目标群
+
+推荐在 `.env` 中使用统一配置：
+
+```env
+MINECRAFT_TOOL_TARGETS={"Server":[965502761]}
+```
+
+一个服务器可以转发到多个群：
+
+```env
+MINECRAFT_TOOL_TARGETS={"Server":[965502761,123456789]}
+```
+
+使用 `*` 匹配所有服务器：
+
+```env
+MINECRAFT_TOOL_TARGETS={"*":[965502761]}
+```
+
+也可以混合使用：
+
+```env
+MINECRAFT_TOOL_TARGETS={"Server":[965502761],"*":[123456789]}
+```
+
+旧配置 `MC_COMMAND_FORWARD_TARGETS` 仍然兼容，但建议逐步迁移到新名称。
+
+如需关闭玩家状态监控，但保留命令翻译转发：
+
+```env
+MINECRAFT_MONITOR_ENABLED=false
+```
+
+轮询间隔默认是 5 秒，可在 `.env` 中设置（最小 1 秒）：
+
+```env
+MINECRAFT_POLL_INTERVAL=5
+```
+
+该间隔也用于 QQ 消息发送失败后的重试等待。修改后需要重启机器人。
+
+## 轮询与可靠发送
+
+- 首次成功轮询只建立状态基线，不会在机器人正常启动时额外刷屏。
+- 首次轮询即发现服务失效时会主动发送一次告警。
+- 服务从可用变为失效、从失效恢复，都会分别主动通知一次。
+- 在线人数或玩家名单与上一次状态不同时，会发送最新人数和名单。
+- 加入、退出事件的通知同样进入可靠发送队列；即使 QQ 暂时断线，恢复后仍会继续发送。
+- 每个 QQ 群使用独立队列，一个群发送失败不会阻塞其他群或 Minecraft 状态轮询。
+- 队列保存在当前进程内，正常网络波动不会丢失；如果机器人进程被强制结束，尚未发送的内存队列无法跨进程恢复。
+
+## 独立配置文件
+
+也可以通过环境变量指定 JSON 文件：
+
+```env
+MINECRAFT_TOOL_CONFIG=config/minecraft_targets.json
+```
+
+文件格式：
+
+```json
+{
+    "Server": [965502761],
+    "*": [123456789]
+}
+```
+
+旧配置 `MC_COMMAND_FORWARD_CONFIG` 同样保持兼容。
+
+## 命令翻译
+
+翻译规则位于同目录的 `command_translations.json`。
+
+- JSON 键为命令前缀，无需包含开头的 `/`。
+- 匹配时优先使用最长前缀。
+- 模板占位符按照完整命令的词序号取值。
+- 匹配失败或参数不足时发送原始命令。
+
+示例：
+
+```json
+{
+    "op": "授予 {1} 管理员权限",
+    "gamemode survival": "切换游戏模式为生存模式",
+    "whitelist add": "添加 {2} 到白名单"
+}
+```
+
+对于命令 `whitelist add Steve`：
+
+```text
+{0}=whitelist
+{1}=add
+{2}=Steve
+```
+
+## 通知效果
+
+```text
+📈 Steve 加入了服务器
+👥 当前在线：2 人
+🎲 玩家：Alex, Steve
+```
+
+查询效果：
+
+```text
+🟢 服务可用
+👥 当前在线：2 人
+🎲 玩家：Alex, Steve
+```
+
+服务器无法连接时：
+
+```text
+🔴 服务无法连接
+```
+
+轮询检测到服务失效及恢复时：
+
+```text
+🔴 Minecraft 服务连接失效
+```
+
+```text
+🟢 Minecraft 服务已恢复
+👥 当前在线：1 人
+🎲 玩家：Steve
+```
+
+## 注意事项
+
+- 玩家加入、退出 matcher 使用 `priority=3`、`block=True`，避免 `mcqq` 重复发送加入和退出通知；其他 Minecraft 事件不会被阻断。
+- 多服务器配置中的服务器名称应与鹊桥事件的 `server_name` 一致。
+- 如果只有一个 Minecraft 服务器，查询功能会自动匹配唯一的连接。
+- 修改环境变量或翻译 JSON 后，建议重启 QCraftBridge。
