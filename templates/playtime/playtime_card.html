@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="playtime_card.css" />
+  </head>
+  <body>
+    <main
+      class="scene"
+      {% if background_image %}style="--background-image: url('{{ background_image }}')"{% endif %}
+    >
+      <section class="shell">
+        <header class="topbar glass">
+          <h1>{{ title }}</h1>
+          <time>{{ generated_at }}</time>
+        </header>
+
+        {% for section in sections %}
+          <section class="server glass">
+            <header class="server-heading">
+              <h2>{{ section.server_name }}</h2>
+              {% if section.player_count %}
+                <span>{{ section.player_count }} 位玩家</span>
+              {% endif %}
+            </header>
+
+            {% if section.message %}
+              <p class="empty-message">{{ section.message }}</p>
+            {% elif section.groups %}
+              <div class="groups">
+                {% for group in section.groups %}
+                  <article class="duration-group tone-{{ group.tone }}">
+                    <header class="group-heading">
+                      <h3>{{ group.label }}</h3>
+                      <span>按时长降序</span>
+                    </header>
+
+                    <div class="ranking-list">
+                      {% for entry in group.entries %}
+                        <div class="ranking-row">
+                          <div class="ranking-meta">
+                            <div class="player-info">
+                              {% if group.show_rank %}
+                                <span class="rank rank-{{ entry.rank }}">#{{ entry.rank }}</span>
+                              {% endif %}
+                              <strong>{{ entry.name }}</strong>
+                              {% if entry.online %}<span class="online">在线</span>{% endif %}
+                            </div>
+                            <span class="duration">{{ entry.value }}</span>
+                          </div>
+                          <div class="bar-track">
+                            <span class="bar-fill" style="width: {{ entry.percent }}%"></span>
+                          </div>
+                        </div>
+                      {% endfor %}
+                    </div>
+                  </article>
+                {% endfor %}
+              </div>
+            {% else %}
+              <p class="empty-message">暂无玩家统计数据</p>
+            {% endif %}
+          </section>
+        {% endfor %}
+      </section>
+    </main>
+  </body>
+</html>

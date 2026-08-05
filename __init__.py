@@ -11,6 +11,7 @@ from nonebot.plugin import PluginMetadata
 
 from . import bots as _bots
 from . import config as _config
+from . import daily_report as _daily_report
 from . import formatters as _formatters
 from . import handlers as _handlers
 from . import messages as _messages
@@ -25,7 +26,8 @@ __plugin_meta__ = PluginMetadata(
     usage=(
         "配置 MINECRAFT_TOOL_TARGETS 后自动推送玩家加入、退出通知；"
         "在目标 QQ 群发送 /MC状态 可查询在线人数和玩家名单，"
-        "发送 /MC时长 可查询玩家游玩时长。"
+        "发送 /MC时长 或 /本次MC时长 可查询玩家游玩时长（默认以毛玻璃图片发送）；"
+        "每天 00:00 自动向目标群发送 MC 时长统计。"
     ),
 )
 
