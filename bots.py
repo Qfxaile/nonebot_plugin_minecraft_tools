@@ -5,6 +5,7 @@ from nonebot.adapters.minecraft import Bot as MinecraftBot
 from nonebot.adapters.onebot.v11 import Bot as OneBotV11Bot
 
 from .formatters import parse_list_response
+from .playtime import sync_online_players
 from .state import SERVER_STATES, ServerPlayerState
 
 
@@ -55,6 +56,14 @@ async def sync_server_state(
             if names_complete or players:
                 state.players = players
             state.names_complete = names_complete
+            try:
+                sync_online_players(
+                    server_name,
+                    players,
+                    names_complete=names_complete,
+                )
+            except Exception:
+                logger.exception(f"记录服务器 {server_name} 游玩时长失败")
         except Exception as exc:
             logger.debug(f"服务器 {server_name} 无法通过 list 同步玩家名单: {exc}")
 

@@ -19,6 +19,24 @@ PLAYER_COUNT_PATTERNS = (
 MINECRAFT_COLOR_CODE = re.compile(r"§[0-9A-FK-OR]", re.IGNORECASE)
 
 
+def format_duration(seconds: float) -> str:
+    """将秒数格式化为易读的中文时长。"""
+
+    total_seconds = max(0, int(seconds))
+    days, remainder = divmod(total_seconds, 86400)
+    hours, remainder = divmod(remainder, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    parts: list[str] = []
+    if days:
+        parts.append(f"{days}天")
+    if hours or days:
+        parts.append(f"{hours}小时")
+    if minutes or hours or days:
+        parts.append(f"{minutes}分")
+    parts.append(f"{seconds}秒")
+    return "".join(parts)
+
+
 def parse_list_response(response: str) -> tuple[int | None, set[str], bool]:
     """解析常见服务端 `list` 命令输出。"""
 
@@ -89,6 +107,7 @@ def format_change_card(
     state: ServerPlayerState,
     player_name: str,
     joined: bool,
+    session_duration: float | None = None,
 ) -> str:
     """生成玩家加入或退出时的通知卡片。"""
 
@@ -97,18 +116,20 @@ def format_change_card(
         if joined
         else f"📉 {player_name} 离开了服务器"
     )
-    return "\n".join(
-        (
-            change,
-            f"👥 当前在线：{state.online_count} 人",
-            f"🎲 玩家：{format_player_names(state)}",
-        )
-    )
+    lines = [
+        change,
+        f"👥 当前在线：{state.online_count} 人",
+        f"🎲 玩家：{format_player_names(state)}",
+    ]
+    if not joined and session_duration is not None:
+        lines.append(f"本次游玩时长：{format_duration(session_duration)}")
+    return "\n".join(lines)
 
 
 def format_poll_change_card(
     previous: ServerPlayerState,
     current: ServerPlayerState,
+    left_player_durations: dict[str, float] | None = None,
 ) -> str:
     """生成轮询发现状态变化时的通知卡片。"""
 
@@ -133,10 +154,19 @@ def format_poll_change_card(
                 f"{previous.online_count} → {current.online_count}"
             )
 
-    return "\n".join(
-        (
-            *title_lines,
-            f"👥 当前在线：{current.online_count} 人",
-            f"🎲 玩家：{format_player_names(current)}",
-        )
-    )
+    lines = [
+        *title_lines,
+        f"👥 当前在线：{current.online_count} 人",
+        f"🎲 玩家：{format_player_names(current)}",
+    ]
+    if left_player_durations:
+        if len(left_player_durations) == 1:
+            duration = next(iter(left_player_durations.values()))
+            lines.append(f"本次游玩时长：{format_duration(duration)}")
+        else:
+            for player_name in sorted(left_player_durations, key=str.casefold):
+                lines.append(
+                    f"本次游玩时长：{player_name} "
+                    f"{format_duration(left_player_durations[player_name])}"
+                )
+    return "\n".join(lines)

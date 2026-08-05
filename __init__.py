@@ -24,7 +24,8 @@ __plugin_meta__ = PluginMetadata(
     description="连接 Minecraft 鹊桥服务与 QQ，提供命令翻译和玩家状态监控。",
     usage=(
         "配置 MINECRAFT_TOOL_TARGETS 后自动推送玩家加入、退出通知；"
-        "在目标 QQ 群发送 /MC状态 可查询在线人数和玩家名单。"
+        "在目标 QQ 群发送 /MC状态 可查询在线人数和玩家名单，"
+        "发送 /MC时长 可查询玩家游玩时长。"
     ),
 )
 
@@ -78,6 +79,7 @@ load_command_translations = _translations.load_command_translations
 _format_translation_template = _translations._format_translation_template
 translate_command = _translations.translate_command
 format_command_message = _formatters.format_command_message
+format_duration = _formatters.format_duration
 _format_player_names = _formatters.format_player_names
 format_status_card = _formatters.format_status_card
 format_change_card = _formatters.format_change_card
@@ -152,6 +154,7 @@ mc_command_matcher = _handlers.mc_command_matcher
 mc_join_matcher = _handlers.mc_join_matcher
 mc_quit_matcher = _handlers.mc_quit_matcher
 mc_status_matcher = _handlers.mc_status_matcher
+mc_playtime_matcher = _handlers.mc_playtime_matcher
 
 
 async def handle_player_command(event):
@@ -183,6 +186,7 @@ async def handle_player_quit(bot, event):
 
 
 handle_mc_status = _handlers.handle_mc_status
+handle_mc_playtime = _handlers.handle_mc_playtime
 
 
 def __getattr__(name: str):
@@ -203,14 +207,17 @@ __all__ = [
     "ServerPlayerState",
     "format_change_card",
     "format_command_message",
+    "format_duration",
     "format_poll_change_card",
     "format_status_card",
     "get_poll_interval",
     "get_target_group_ids",
+    "handle_mc_playtime",
     "handle_mc_status",
     "handle_player_command",
     "handle_player_join",
     "handle_player_quit",
+    "mc_playtime_matcher",
     "load_command_translations",
     "load_targets",
     "monitor_enabled",

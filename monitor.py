@@ -11,6 +11,12 @@ from .bots import find_minecraft_bot, get_minecraft_bots
 from .config import get_poll_interval, load_targets, monitor_enabled
 from .formatters import format_poll_change_card, parse_list_response
 from .messages import broadcast_to_targets
+from .playtime import (
+    close_all_sessions,
+    get_current_session_duration,
+    recover_stale_sessions,
+    sync_online_players,
+)
 from .state import (
     PLAYER_QUIT_EVENTS,
     POLL_STATES,
@@ -67,6 +73,7 @@ async def poll_server_state(
 
     state = SERVER_STATES.setdefault(server_name, ServerPlayerState())
     previous = copy_server_state(POLL_STATES.get(server_name, ServerPlayerState()))
+    left_player_durations: dict[str, float] = {}
     bot = find_bot(server_name)
 
     if bot is None:
@@ -88,6 +95,22 @@ async def poll_server_state(
             state.players = players
             state.names_complete = names_complete
             state.initialized = True
+            for player_name in previous.players - players:
+                try:
+                    duration = get_current_session_duration(server_name, player_name)
+                except Exception:
+                    logger.exception(f"读取玩家 {player_name} 游玩时长失败")
+                    continue
+                if duration is not None:
+                    left_player_durations[player_name] = duration
+            try:
+                sync_online_players(
+                    server_name,
+                    players,
+                    names_complete=names_complete,
+                )
+            except Exception:
+                logger.exception(f"记录服务器 {server_name} 游玩时长失败")
             quit_events = PLAYER_QUIT_EVENTS.get(server_name)
             if quit_events is not None:
                 quit_events.difference_update(players)
@@ -102,7 +125,14 @@ async def poll_server_state(
         return state
 
     if poll_state_changed(previous, state):
-        await broadcast(server_name, format_poll_change_card(previous, state))
+        await broadcast(
+            server_name,
+            format_poll_change_card(
+                previous,
+                state,
+                left_player_durations=left_player_durations,
+            ),
+        )
     POLL_STATES[server_name] = copy_server_state(state)
     return state
 
@@ -132,6 +162,10 @@ async def start_minecraft_monitor() -> None:
 
     monitor_task = runtime_state.MONITOR_TASK
     if monitor_task is None or monitor_task.done():
+        try:
+            recover_stale_sessions()
+        except Exception:
+            logger.exception("恢复 Minecraft 游玩时长会话失败")
         runtime_state.MONITOR_TASK = asyncio.create_task(
             monitor_loop(),
             name="minecraft-state-monitor",
@@ -155,6 +189,11 @@ async def stop_minecraft_background_tasks() -> None:
         task.cancel()
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
+
+    try:
+        close_all_sessions()
+    except Exception:
+        logger.exception("关闭 Minecraft 游玩时长会话失败")
 
     runtime_state.MONITOR_TASK = None
     runtime_state.GROUP_MESSAGE_WORKERS.clear()

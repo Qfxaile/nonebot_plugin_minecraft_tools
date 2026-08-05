@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from nonebot import on_message, on_type
+from nonebot import logger, on_message, on_type
 from nonebot.adapters.minecraft import (
     Bot as MinecraftBot,
     PlayerCommandEvent,
@@ -15,9 +16,15 @@ from nonebot.adapters.onebot.v11.permission import GROUP
 
 from .bots import find_minecraft_bot, get_minecraft_bots, sync_server_state
 from .config import load_targets, monitor_enabled
-from .formatters import format_change_card, format_command_message, format_status_card
+from .formatters import (
+    format_change_card,
+    format_command_message,
+    format_duration,
+    format_status_card,
+)
 from .messages import broadcast_to_targets
 from .monitor import remember_event_state
+from .playtime import end_session, get_playtime, get_players, get_servers, start_session
 from .state import PLAYER_QUIT_EVENTS, SERVER_STATES, ServerPlayerState
 
 
@@ -48,6 +55,10 @@ def servers_for_group(group_id: int) -> list[str]:
     if group_id in targets.get("*", []):
         known_server_names = [bot.self_id for bot in get_minecraft_bots()]
         known_server_names.extend(SERVER_STATES)
+        try:
+            known_server_names.extend(get_servers())
+        except Exception:
+            logger.exception("读取 Minecraft 游玩时长服务器列表失败")
         for server_name in known_server_names:
             if server_name not in server_names:
                 server_names.append(server_name)
@@ -71,6 +82,27 @@ mc_join_matcher = on_type(PlayerJoinEvent, priority=3, block=True)
 mc_quit_matcher = on_type(PlayerQuitEvent, priority=3, block=True)
 mc_status_matcher = on_message(
     rule=mc_status_rule,
+    permission=GROUP,
+    priority=1,
+    block=True,
+)
+
+
+def mc_playtime_rule(event: GroupMessageEvent) -> bool:
+    """识别游玩时长查询命令。"""
+
+    text = event.get_plaintext().strip()
+    return bool(
+        re.fullmatch(
+            r"/(?:今日|本周|本月|总)MC时长|/MC时长(?:\s+.+)?",
+            text,
+            flags=re.IGNORECASE,
+        )
+    )
+
+
+mc_playtime_matcher = on_message(
+    rule=mc_playtime_rule,
     permission=GROUP,
     priority=1,
     block=True,
@@ -106,6 +138,10 @@ async def process_player_join(
         event.server_name,
         refresh_names=not event_state.initialized,
     )
+    try:
+        start_session(event.server_name, event.player.nickname)
+    except Exception:
+        logger.exception(f"记录玩家 {event.player.nickname} 上线时间失败")
     player_was_known = event.player.nickname in state.players
     state.players.add(event.player.nickname)
 
@@ -145,6 +181,11 @@ async def process_player_quit(
         event.server_name,
         refresh_names=not was_initialized,
     )
+    try:
+        session_duration = end_session(event.server_name, event.player.nickname)
+    except Exception:
+        session_duration = None
+        logger.exception(f"记录玩家 {event.player.nickname} 下线时间失败")
 
     quit_events = PLAYER_QUIT_EVENTS.setdefault(event.server_name, set())
     if (
@@ -170,7 +211,12 @@ async def process_player_quit(
     remember_event_state(event.server_name, state)
     await broadcast(
         event.server_name,
-        format_change_card(state, event.player.nickname, joined=False),
+        format_change_card(
+            state,
+            event.player.nickname,
+            joined=False,
+            session_duration=session_duration,
+        ),
     )
 
 
@@ -217,3 +263,100 @@ async def handle_mc_status(event: GroupMessageEvent) -> Any:
         cards.append(format_status_card(state))
 
     await mc_status_matcher.finish("\n\n".join(cards))
+
+
+def _playtime_message(
+    server_name: str,
+    player_name: str,
+    *,
+    period: str | None,
+) -> str:
+    stats = get_playtime(server_name, player_name)
+    if period is not None:
+        return f"{player_name}：{format_duration(float(stats[period]))}"
+    return "\n".join(
+        (
+            f"🎮 {player_name}",
+            f"本次在线时长：{format_duration(float(stats['current']))}"
+            + ("（在线中）" if stats["online"] else ""),
+            f"今日总时长：{format_duration(float(stats['today']))}",
+            f"本周总时长：{format_duration(float(stats['week']))}",
+            f"本月总时长：{format_duration(float(stats['month']))}",
+            f"总时长：{format_duration(float(stats['total']))}",
+        )
+    )
+
+
+@mc_playtime_matcher.handle()
+async def handle_mc_playtime(event: GroupMessageEvent) -> Any:
+    """查询所有玩家或指定玩家的游玩时长。"""
+
+    text = event.get_plaintext().strip()
+    command_parts = text.split(maxsplit=1)
+    command = command_parts[0].casefold()
+    player_name = command_parts[1].strip() if len(command_parts) == 2 else None
+    period = {
+        "/今日mc时长": "today",
+        "/本周mc时长": "week",
+        "/本月mc时长": "month",
+        "/总mc时长": "total",
+    }.get(command)
+    period_title = {
+        "today": "今日 MC 时长",
+        "week": "本周 MC 时长",
+        "month": "本月 MC 时长",
+        "total": "总 MC 时长",
+    }.get(period)
+    server_names = servers_for_group(event.group_id)
+    if not server_names:
+        await mc_playtime_matcher.finish(
+            "⚠️ 当前群未配置 Minecraft 服务器，请检查 MINECRAFT_TOOL_TARGETS。"
+        )
+
+    sections: list[str] = []
+    for server_name in server_names:
+        state_players = SERVER_STATES.get(server_name, ServerPlayerState()).players
+        try:
+            players = get_players(server_name)
+        except Exception:
+            logger.exception(f"读取服务器 {server_name} 游玩时长失败")
+            sections.append(f"[{server_name}]\n游玩时长数据读取失败")
+            continue
+        players.update(state_players)
+        selected_player = None
+        if player_name:
+            selected_player = next(
+                (
+                    known_player
+                    for known_player in players
+                    if known_player.casefold() == player_name.casefold()
+                ),
+                None,
+            )
+            if selected_player is None:
+                sections.append(f"[{server_name}]\n未找到玩家：{player_name}")
+                continue
+        if not players:
+            sections.append(f"[{server_name}]\n暂无玩家统计数据")
+            continue
+        try:
+            if selected_player:
+                sections.append(
+                    f"[{server_name}]\n"
+                    f"{_playtime_message(server_name, selected_player, period=None)}"
+                )
+                continue
+            heading = f"[{server_name}]"
+            if period_title:
+                heading = f"{heading} {period_title}"
+            lines = [heading]
+            for current_player in sorted(players, key=str.casefold):
+                lines.append(
+                    _playtime_message(server_name, current_player, period=period)
+                )
+            sections.append("\n".join(lines))
+        except Exception:
+            logger.exception(f"计算服务器 {server_name} 游玩时长失败")
+            sections.append(f"[{server_name}]\n游玩时长数据读取失败")
+
+    await mc_playtime_matcher.finish("\n\n".join(sections))
