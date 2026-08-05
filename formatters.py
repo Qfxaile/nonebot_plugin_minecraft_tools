@@ -73,7 +73,13 @@ def format_command_message(event: PlayerCommandEvent) -> str:
     raw_command = event.command.strip()
     command = raw_command[1:] if raw_command.startswith("/") else raw_command
     translated_command = translate_command(command, load_command_translations())
-    command_text = translated_command or f"/{command}"
+    if translated_command:
+        command_text = translated_command
+    else:
+        command_parts = command.split(maxsplit=1)
+        command_text = f"/{command_parts[0]}" if command_parts else "/"
+        if len(command_parts) == 2:
+            command_text += "（参数已隐藏）"
     return f"[MC命令] {player_name} 执行了：{command_text}"
 
 

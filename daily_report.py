@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from nonebot import logger
 from nonebot.adapters.onebot.v11 import MessageSegment
 from nonebot_plugin_apscheduler import scheduler
@@ -31,12 +33,13 @@ async def send_daily_playtime_report() -> None:
     }
     for group_id in sorted(group_ids):
         try:
-            server_names = servers_for_group(group_id)
+            server_names = await asyncio.to_thread(servers_for_group, group_id)
             if not server_names:
                 logger.debug(f"每日 Minecraft 时长日报跳过群 {group_id}：没有可用服务器")
                 continue
-            text_message, card_title, card_sections = build_playtime_result(
-                server_names
+            text_message, card_title, card_sections = await asyncio.to_thread(
+                build_playtime_result,
+                server_names,
             )
             image_data = await render_playtime_card(card_title, card_sections)
             message = (

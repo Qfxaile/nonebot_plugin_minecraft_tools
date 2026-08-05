@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -25,7 +26,13 @@ from .formatters import (
 )
 from .messages import broadcast_to_targets
 from .monitor import remember_event_state
-from .playtime import end_session, get_playtime, get_players, get_servers, start_session
+from .playtime import (
+    end_session,
+    get_playtime,
+    get_playtimes,
+    get_servers,
+    start_session,
+)
 from .playtime_cards import (
     PlaytimeCardSection,
     build_playtime_card_player,
@@ -145,7 +152,11 @@ async def process_player_join(
         refresh_names=not event_state.initialized,
     )
     try:
-        start_session(event.server_name, event.player.nickname)
+        await asyncio.to_thread(
+            start_session,
+            event.server_name,
+            event.player.nickname,
+        )
     except Exception:
         logger.exception(f"记录玩家 {event.player.nickname} 上线时间失败")
     player_was_known = event.player.nickname in state.players
@@ -188,7 +199,11 @@ async def process_player_quit(
         refresh_names=not was_initialized,
     )
     try:
-        session_duration = end_session(event.server_name, event.player.nickname)
+        session_duration = await asyncio.to_thread(
+            end_session,
+            event.server_name,
+            event.player.nickname,
+        )
     except Exception:
         session_duration = None
         logger.exception(f"记录玩家 {event.player.nickname} 下线时间失败")
@@ -251,7 +266,7 @@ async def handle_player_quit(bot: MinecraftBot, event: PlayerQuitEvent) -> None:
 async def handle_mc_status(event: GroupMessageEvent) -> Any:
     """在配置的 QQ 群中查询服务器当前玩家状态。"""
 
-    server_names = servers_for_group(event.group_id)
+    server_names = await asyncio.to_thread(servers_for_group, event.group_id)
     if not server_names:
         if group_has_target_config(event.group_id):
             await mc_status_matcher.finish("🔴 当前没有已连接的鹊桥服务器。")
@@ -324,7 +339,8 @@ def build_playtime_result(
     for server_name in server_names:
         state_players = SERVER_STATES.get(server_name, ServerPlayerState()).players
         try:
-            players = get_players(server_name)
+            stats_by_player = get_playtimes(server_name, state_players)
+            players = set(stats_by_player)
         except Exception:
             logger.exception(f"读取服务器 {server_name} 游玩时长失败")
             sections.append(f"[{server_name}]\n游玩时长数据读取失败")
@@ -360,7 +376,7 @@ def build_playtime_result(
             continue
         try:
             if selected_player:
-                stats = get_playtime(server_name, selected_player)
+                stats = stats_by_player[selected_player]
                 sections.append(
                     f"[{server_name}]\n"
                     f"{_playtime_message_from_stats(selected_player, stats, period=None)}"
@@ -384,7 +400,7 @@ def build_playtime_result(
             lines = [heading]
             card_players = []
             for current_player in sorted(players, key=str.casefold):
-                stats = get_playtime(server_name, current_player)
+                stats = stats_by_player[current_player]
                 if period == "current" and not stats["online"]:
                     continue
                 lines.append(
@@ -438,13 +454,14 @@ async def handle_mc_playtime(event: GroupMessageEvent) -> Any:
         "/本月mc时长": "month",
         "/总mc时长": "total",
     }.get(command)
-    server_names = servers_for_group(event.group_id)
+    server_names = await asyncio.to_thread(servers_for_group, event.group_id)
     if not server_names:
         await mc_playtime_matcher.finish(
             "⚠️ 当前群未配置 Minecraft 服务器，请检查 MINECRAFT_TOOL_TARGETS。"
         )
 
-    text_message, card_title, card_sections = build_playtime_result(
+    text_message, card_title, card_sections = await asyncio.to_thread(
+        build_playtime_result,
         server_names,
         player_name=player_name,
         period=period,

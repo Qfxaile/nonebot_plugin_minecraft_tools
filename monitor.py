@@ -8,7 +8,12 @@ from nonebot.adapters.minecraft import Bot as MinecraftBot
 
 from . import state as runtime_state
 from .bots import find_minecraft_bot, get_minecraft_bots
-from .config import get_poll_interval, load_targets, monitor_enabled
+from .config import (
+    RCON_COMMAND_TIMEOUT,
+    get_poll_interval,
+    load_targets,
+    monitor_enabled,
+)
 from .formatters import format_poll_change_card, parse_list_response
 from .messages import broadcast_to_targets
 from .playtime import (
@@ -81,7 +86,10 @@ async def poll_server_state(
         state.initialized = True
     else:
         try:
-            response = await bot.send_rcon_command(command="list")
+            response = await asyncio.wait_for(
+                bot.send_rcon_command(command="list"),
+                timeout=RCON_COMMAND_TIMEOUT,
+            )
             count, players, names_complete = parse_list_response(str(response))
             if count is None:
                 raise ValueError("无法从 list 命令输出解析在线人数")
@@ -97,17 +105,28 @@ async def poll_server_state(
             state.initialized = True
             for player_name in previous.players - players:
                 try:
-                    duration = get_current_session_duration(server_name, player_name)
+                    duration = await asyncio.to_thread(
+                        get_current_session_duration,
+                        server_name,
+                        player_name,
+                        at_last_seen=previous.initialized and not previous.available,
+                    )
                 except Exception:
                     logger.exception(f"读取玩家 {player_name} 游玩时长失败")
                     continue
                 if duration is not None:
                     left_player_durations[player_name] = duration
             try:
-                sync_online_players(
+                sync_kwargs = {
+                    "names_complete": names_complete,
+                }
+                if previous.initialized and not previous.available:
+                    sync_kwargs["end_missing_at_last_seen"] = True
+                await asyncio.to_thread(
+                    sync_online_players,
                     server_name,
                     players,
-                    names_complete=names_complete,
+                    **sync_kwargs,
                 )
             except Exception:
                 logger.exception(f"记录服务器 {server_name} 游玩时长失败")
@@ -163,7 +182,7 @@ async def start_minecraft_monitor() -> None:
     monitor_task = runtime_state.MONITOR_TASK
     if monitor_task is None or monitor_task.done():
         try:
-            recover_stale_sessions()
+            await asyncio.to_thread(recover_stale_sessions)
         except Exception:
             logger.exception("恢复 Minecraft 游玩时长会话失败")
         runtime_state.MONITOR_TASK = asyncio.create_task(
@@ -191,7 +210,7 @@ async def stop_minecraft_background_tasks() -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
     try:
-        close_all_sessions()
+        await asyncio.to_thread(close_all_sessions)
     except Exception:
         logger.exception("关闭 Minecraft 游玩时长会话失败")
 
@@ -199,4 +218,5 @@ async def stop_minecraft_background_tasks() -> None:
     runtime_state.GROUP_MESSAGE_WORKERS.clear()
     runtime_state.GROUP_MESSAGE_QUEUES.clear()
     runtime_state.GROUP_MESSAGE_PENDING.clear()
+    runtime_state.GROUP_MESSAGE_RECENT.clear()
     runtime_state.PLAYER_QUIT_EVENTS.clear()

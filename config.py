@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ CONFIG_KEY_POLL_INTERVAL = "minecraft_poll_interval"
 
 DEFAULT_POLL_INTERVAL = 5.0
 MIN_POLL_INTERVAL = 1.0
+RCON_COMMAND_TIMEOUT = 10.0
 
 LEGACY_CONFIG_KEY_TARGETS = "mc_command_forward_targets"
 LEGACY_CONFIG_KEY_FILE = "mc_command_forward_config"
@@ -142,6 +144,13 @@ def get_poll_interval(config: Any | None = None) -> float:
     except (TypeError, ValueError):
         logger.warning(
             f"MINECRAFT_POLL_INTERVAL 配置无效: {raw_value!r}，"
+            f"使用默认值 {DEFAULT_POLL_INTERVAL:g} 秒"
+        )
+        return DEFAULT_POLL_INTERVAL
+
+    if not math.isfinite(interval):
+        logger.warning(
+            f"MINECRAFT_POLL_INTERVAL 必须是有限数值: {raw_value!r}，"
             f"使用默认值 {DEFAULT_POLL_INTERVAL:g} 秒"
         )
         return DEFAULT_POLL_INTERVAL

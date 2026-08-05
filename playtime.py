@@ -144,6 +144,7 @@ def get_current_session_duration(
     player_name: str,
     *,
     now: float | None = None,
+    at_last_seen: bool = False,
     db_path: Path | str | None = None,
 ) -> float | None:
     """返回玩家当前未结束会话的时长；离线或无记录时返回 None。"""
@@ -151,14 +152,15 @@ def get_current_session_duration(
     timestamp = datetime.now().timestamp() if now is None else float(now)
     with _database(db_path) as connection:
         row = connection.execute(
-            "SELECT started_at FROM playtime_sessions "
+            "SELECT started_at, last_seen_at FROM playtime_sessions "
             "WHERE server_name = ? AND player_name = ? AND ended_at IS NULL "
             "ORDER BY started_at DESC LIMIT 1",
             (server_name, player_name),
         ).fetchone()
     if row is None:
         return None
-    return max(0.0, timestamp - float(row[0]))
+    effective_end = float(row[1]) if at_last_seen else timestamp
+    return max(0.0, effective_end - float(row[0]))
 
 
 def sync_online_players(
@@ -166,6 +168,7 @@ def sync_online_players(
     players: Iterable[str],
     *,
     names_complete: bool,
+    end_missing_at_last_seen: bool = False,
     now: float | None = None,
     db_path: Path | str | None = None,
 ) -> None:
@@ -179,11 +182,12 @@ def sync_online_players(
             current_players.add(player_name)
     with _database(db_path) as connection:
         active_rows = connection.execute(
-            "SELECT player_name FROM playtime_sessions "
+            "SELECT player_name, last_seen_at FROM playtime_sessions "
             "WHERE server_name = ? AND ended_at IS NULL",
             (server_name,),
         ).fetchall()
-        active_players = {row[0] for row in active_rows}
+        active_last_seen = {str(row[0]): float(row[1]) for row in active_rows}
+        active_players = set(active_last_seen)
         for player_name in current_players & active_players:
             connection.execute(
                 "UPDATE playtime_sessions SET last_seen_at = ? "
@@ -199,10 +203,15 @@ def sync_online_players(
             )
         if names_complete:
             for player_name in active_players - current_players:
+                ended_at = (
+                    min(timestamp, active_last_seen[player_name])
+                    if end_missing_at_last_seen
+                    else timestamp
+                )
                 connection.execute(
                     "UPDATE playtime_sessions SET ended_at = ?, last_seen_at = ? "
                     "WHERE server_name = ? AND player_name = ? AND ended_at IS NULL",
-                    (timestamp, timestamp, server_name, player_name),
+                    (ended_at, ended_at, server_name, player_name),
                 )
 
 
@@ -261,6 +270,61 @@ def get_players(
     return {row[0] for row in rows}
 
 
+def _empty_playtime_stats() -> dict[str, float | bool]:
+    return {
+        "today": 0.0,
+        "week": 0.0,
+        "month": 0.0,
+        "total": 0.0,
+        "current": 0.0,
+        "online": False,
+    }
+
+
+def get_playtimes(
+    server_name: str,
+    players: Iterable[str] | None = None,
+    *,
+    now: float | None = None,
+    db_path: Path | str | None = None,
+) -> dict[str, dict[str, float | bool]]:
+    """一次读取并计算服务器上多个玩家的游玩时长。"""
+
+    timestamp = datetime.now().timestamp() if now is None else float(now)
+    starts = _period_starts(timestamp)
+    stats_by_player: dict[str, dict[str, float | bool]] = {}
+    if players is not None:
+        for player_name in players:
+            normalized_name = str(player_name).strip()
+            if normalized_name:
+                stats_by_player.setdefault(normalized_name, _empty_playtime_stats())
+
+    with _database(db_path) as connection:
+        rows = connection.execute(
+            "SELECT player_name, started_at, ended_at "
+            "FROM playtime_sessions WHERE server_name = ?",
+            (server_name,),
+        ).fetchall()
+
+    for player_name, started_at, ended_at in rows:
+        stats = stats_by_player.setdefault(
+            str(player_name),
+            _empty_playtime_stats(),
+        )
+        end = timestamp if ended_at is None else min(float(ended_at), timestamp)
+        start = float(started_at)
+        if ended_at is None:
+            stats["online"] = True
+            stats["current"] = float(stats["current"]) + max(0.0, timestamp - start)
+        stats["total"] = float(stats["total"]) + max(0.0, end - start)
+        for period, period_start in starts.items():
+            stats[period] = float(stats[period]) + max(
+                0.0,
+                end - max(start, period_start),
+            )
+    return stats_by_player
+
+
 def get_servers(*, db_path: Path | str | None = None) -> set[str]:
     """返回数据库中存在游玩记录的服务器名称。"""
 
@@ -280,26 +344,11 @@ def get_playtime(
 ) -> dict[str, float | bool]:
     """计算指定玩家当前会话、今日/本周/本月及历史总时长（秒）。"""
 
-    timestamp = datetime.now().timestamp() if now is None else float(now)
-    starts = _period_starts(timestamp)
-    totals = {"today": 0.0, "week": 0.0, "month": 0.0, "total": 0.0}
-    current = 0.0
-    online = False
-    with _database(db_path) as connection:
-        rows = connection.execute(
-            "SELECT started_at, ended_at FROM playtime_sessions "
-            "WHERE server_name = ? AND player_name = ?",
-            (server_name, player_name),
-        ).fetchall()
-    for started_at, ended_at in rows:
-        end = timestamp if ended_at is None else min(float(ended_at), timestamp)
-        start = float(started_at)
-        if ended_at is None:
-            online = True
-            current += max(0.0, timestamp - start)
-        totals["total"] += max(0.0, end - start)
-        for period, period_start in starts.items():
-            totals[period] += max(0.0, end - max(start, period_start))
-    totals["current"] = current
-    totals["online"] = online
-    return totals
+    normalized_name = str(player_name).strip()
+    stats = get_playtimes(
+        server_name,
+        (normalized_name,),
+        now=now,
+        db_path=db_path,
+    )
+    return stats[normalized_name]

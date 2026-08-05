@@ -22,7 +22,8 @@ POLL_STATES: dict[str, ServerPlayerState] = {}
 # QQ 群可靠发送队列及其后台任务。
 GROUP_MESSAGE_QUEUES: dict[int, asyncio.Queue[str]] = {}
 GROUP_MESSAGE_WORKERS: dict[int, asyncio.Task[None]] = {}
-GROUP_MESSAGE_PENDING: dict[int, set[str]] = {}
+GROUP_MESSAGE_PENDING: dict[int, dict[str, int]] = {}
+GROUP_MESSAGE_RECENT: dict[int, tuple[str, float]] = {}
 
 # 记录已经处理过的退出事件；玩家重新上线后会清除对应记录。
 PLAYER_QUIT_EVENTS: dict[str, set[str]] = {}

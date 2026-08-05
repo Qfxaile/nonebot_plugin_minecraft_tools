@@ -1,20 +1,17 @@
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 import random
 from typing import Any
 
-from nonebot import get_driver, logger, require
+from nonebot import logger, require
 
 
-# htmlrender 作为库插件按需加载；浏览器实例由本模块复用。
+# htmlrender 作为库插件按需加载。
 require("nonebot_plugin_htmlrender")
-from nonebot_plugin_htmlrender.backend import build_backend
-from nonebot_plugin_htmlrender.consts import RenderBackend
-from nonebot_plugin_htmlrender.render import Render, create_render
+from nonebot_plugin_htmlrender import render_template
 
 from .formatters import format_duration
 
@@ -119,19 +116,6 @@ def build_playtime_card_player(
     )
 
 
-_render: Render | None = None
-_render_lock = asyncio.Lock()
-
-
-def _get_render() -> Render:
-    """创建并缓存明确使用 Playwright 后端的渲染实例。"""
-
-    global _render
-    if _render is None:
-        _render = create_render(backend=build_backend(RenderBackend.PLAYWRIGHT))
-    return _render
-
-
 def _background_images() -> tuple[Path, ...]:
     """返回模板目录中的可用背景图片。"""
 
@@ -212,57 +196,30 @@ async def render_playtime_card(
     """将时长统计渲染为压缩 JPEG；失败时返回 None，由调用方发送文字。"""
 
     try:
-        # 多个群消息可能同时触发查询，避免重复初始化浏览器上下文。
-        async with _render_lock:
-            renderer = _get_render()
-            background_images = _background_images()
-            background_image = (
-                random.choice(background_images).as_uri()
-                if background_images
-                else None
-            )
-            return await renderer.render_template(
-                str(TEMPLATE_DIR),
-                template_name=TEMPLATE_NAME,
-                templates={
-                    "title": title,
-                    "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
-                    "background_image": background_image,
-                    "sections": [_section(section) for section in sections],
-                },
-                pages={
-                    "viewport": {
-                        "width": CARD_VIEWPORT_WIDTH,
-                        "height": 10,
-                    },
-                    "base_url": f"{TEMPLATE_DIR.as_uri()}/",
-                },
-                image_type="jpeg",
-                quality=80,
-                device_scale_factor=1.5,
-                screenshot_timeout=30_000,
-                resolve_resources=False,
-            )
+        background_images = _background_images()
+        background_image = (
+            random.choice(background_images).as_uri() if background_images else None
+        )
+        rendered = await render_template(
+            str(TEMPLATE_DIR),
+            TEMPLATE_NAME,
+            {
+                "title": title,
+                "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                "background_image": background_image,
+                "sections": [_section(section) for section in sections],
+            },
+            width=CARD_VIEWPORT_WIDTH,
+            height=None,
+            device_pixel_ratio=1.5,
+            image_format="jpeg",
+            quality=80,
+            timeout_seconds=30,
+        )
+        return rendered.data
     except Exception:
         logger.exception("渲染 Minecraft 游玩时长图片失败，将回退到文字消息")
         return None
-
-
-async def shutdown_playtime_card_renderer() -> None:
-    """关闭插件创建的浏览器实例。"""
-
-    global _render
-    if _render is None:
-        return
-    try:
-        await _render.shutdown_render()
-    finally:
-        _render = None
-
-
-@get_driver().on_shutdown
-async def _shutdown_playtime_card_renderer() -> None:
-    await shutdown_playtime_card_renderer()
 
 
 __all__ = [
@@ -272,5 +229,4 @@ __all__ = [
     "_rank_groups",
     "build_playtime_card_player",
     "render_playtime_card",
-    "shutdown_playtime_card_renderer",
 ]
