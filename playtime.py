@@ -233,14 +233,13 @@ def close_all_sessions(
     now: float | None = None,
     db_path: Path | str | None = None,
 ) -> None:
-    """结束所有未关闭会话，避免机器人离线时间被计入游玩时长。"""
+    """按最后一次成功观测时间结束所有未关闭会话。"""
 
-    timestamp = datetime.now().timestamp() if now is None else float(now)
+    # 保留 now 参数以兼容旧调用；纯 RCON 模式不能推测最后一次轮询后的状态。
     with _database(db_path) as connection:
         connection.execute(
-            "UPDATE playtime_sessions SET ended_at = ?, last_seen_at = ? "
-            "WHERE ended_at IS NULL",
-            (timestamp, timestamp),
+            "UPDATE playtime_sessions SET ended_at = last_seen_at "
+            "WHERE ended_at IS NULL"
         )
 
 

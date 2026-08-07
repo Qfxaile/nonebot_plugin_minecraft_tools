@@ -1,0 +1,216 @@
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import struct
+from collections.abc import Awaitable, Callable
+
+
+SERVERDATA_RESPONSE_VALUE = 0
+SERVERDATA_EXECCOMMAND = 2
+SERVERDATA_AUTH_RESPONSE = 2
+SERVERDATA_AUTH = 3
+SERVERDATA_RESPONSE_MARKER = 100
+
+AUTH_REQUEST_ID = 1
+COMMAND_REQUEST_ID = 2
+MIN_PACKET_LENGTH = 10
+MAX_PACKET_LENGTH = 4 * 1024 * 1024
+
+OpenConnection = Callable[
+    [str, int],
+    Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]],
+]
+
+
+class RconError(Exception):
+    """RCON 操作失败。"""
+
+
+class RconAuthenticationError(RconError):
+    """RCON 密码验证失败。"""
+
+
+class RconProtocolError(RconError):
+    """RCON 数据包不符合协议。"""
+
+
+def encode_packet(request_id: int, packet_type: int, body: str) -> bytes:
+    """编码一个 Minecraft RCON 数据包。"""
+
+    body_bytes = body.encode("utf-8")
+    packet_length = 4 + 4 + len(body_bytes) + 2
+    return (
+        struct.pack("<iii", packet_length, request_id, packet_type)
+        + body_bytes
+        + b"\x00\x00"
+    )
+
+
+async def read_packet(
+    reader: asyncio.StreamReader,
+) -> tuple[int, int, str]:
+    """读取一个完整数据包，自动处理 TCP 层的分段到达。"""
+
+    length_data = await reader.readexactly(4)
+    (packet_length,) = struct.unpack("<i", length_data)
+    if not MIN_PACKET_LENGTH <= packet_length <= MAX_PACKET_LENGTH:
+        raise RconProtocolError(f"非法的 RCON 数据包长度: {packet_length}")
+
+    try:
+        payload = await reader.readexactly(packet_length)
+    except asyncio.IncompleteReadError as exc:
+        raise RconProtocolError("RCON 数据包正文被截断") from exc
+    if payload[-2:] != b"\x00\x00":
+        raise RconProtocolError("RCON 数据包缺少结束标记")
+
+    request_id, packet_type = struct.unpack("<ii", payload[:8])
+    body = payload[8:-2].decode("utf-8", errors="replace")
+    return request_id, packet_type, body
+
+
+class RconClient:
+    """仅用于执行 `list` 的最小异步 RCON 客户端。"""
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        password: str,
+        *,
+        timeout: float,
+        open_connection: OpenConnection = asyncio.open_connection,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self._password = password
+        self.timeout = timeout
+        self._open_connection = open_connection
+        self._reader: asyncio.StreamReader | None = None
+        self._writer: asyncio.StreamWriter | None = None
+        self._lock = asyncio.Lock()
+        self._next_request_id = 1
+
+    async def list_players(self) -> str:
+        """复用已鉴权连接执行唯一允许的 `list` 命令。"""
+
+        async with self._lock:
+            for attempt in range(2):
+                try:
+                    return await asyncio.wait_for(
+                        self._list_players(),
+                        timeout=self.timeout,
+                    )
+                except RconAuthenticationError:
+                    await self._disconnect()
+                    raise
+                except asyncio.TimeoutError as exc:
+                    error = RconError("RCON 操作超时")
+                    error.__cause__ = exc
+                except (ConnectionError, OSError, asyncio.IncompleteReadError) as exc:
+                    error = RconError("RCON 连接中断")
+                    error.__cause__ = exc
+                except RconError as exc:
+                    error = exc
+
+                await self._disconnect()
+                if attempt == 1:
+                    raise error
+
+            raise RuntimeError("无法到达的 RCON 重试分支")
+
+    async def close(self) -> None:
+        """关闭当前持久连接；未连接时可安全重复调用。"""
+
+        async with self._lock:
+            await self._disconnect()
+
+    async def _list_players(self) -> str:
+        await self._ensure_connected()
+        assert self._reader is not None
+        assert self._writer is not None
+        request_id = self._take_request_id()
+        marker_id = self._take_request_id()
+        self._writer.write(
+            encode_packet(request_id, SERVERDATA_EXECCOMMAND, "list")
+        )
+        await self._writer.drain()
+        # 发送非命令控制包作为响应边界；服务端按接收顺序处理数据包，
+        # 标记响应只会在当前 list 的全部响应包之后到达。
+        self._writer.write(
+            encode_packet(marker_id, SERVERDATA_RESPONSE_MARKER, "")
+        )
+        await self._writer.drain()
+        return await self._read_command_response(
+            self._reader,
+            request_id,
+            marker_id,
+        )
+
+    async def _ensure_connected(self) -> None:
+        reader = self._reader
+        writer = self._writer
+        if (
+            reader is not None
+            and writer is not None
+            and not reader.at_eof()
+            and not writer.is_closing()
+        ):
+            return
+
+        if reader is not None or writer is not None:
+            await self._disconnect()
+
+        reader, writer = await self._open_connection(self.host, self.port)
+        self._reader = reader
+        self._writer = writer
+        auth_id = self._take_request_id()
+        try:
+            writer.write(encode_packet(auth_id, SERVERDATA_AUTH, self._password))
+            await writer.drain()
+            response_id, auth_type, _ = await read_packet(reader)
+            if response_id == -1:
+                raise RconAuthenticationError("RCON 密码验证失败")
+            if response_id != auth_id or auth_type != SERVERDATA_AUTH_RESPONSE:
+                raise RconProtocolError("RCON 鉴权响应不匹配")
+        except Exception:
+            await self._disconnect()
+            raise
+
+    async def _disconnect(self) -> None:
+        writer = self._writer
+        self._reader = None
+        self._writer = None
+        if writer is None:
+            return
+        with contextlib.suppress(Exception):
+            writer.close()
+            await writer.wait_closed()
+
+    def _take_request_id(self) -> int:
+        request_id = self._next_request_id
+        self._next_request_id = 1 if request_id >= 2_147_483_647 else request_id + 1
+        return request_id
+
+    async def _read_command_response(
+        self,
+        reader: asyncio.StreamReader,
+        request_id: int,
+        marker_id: int,
+    ) -> str:
+        """合并同一 `list` 命令在边界标记之前的全部响应包。"""
+
+        response_parts: list[str] = []
+        while True:
+            response_id, response_type, response = await read_packet(reader)
+            if response_id == marker_id:
+                if response_type != SERVERDATA_RESPONSE_VALUE:
+                    raise RconProtocolError("RCON 响应结束标记类型不匹配")
+                if not response_parts:
+                    raise RconProtocolError("RCON 命令未返回响应数据")
+                return "".join(response_parts)
+            if response_id != request_id:
+                raise RconProtocolError("RCON 命令响应编号不匹配")
+            if response_type != SERVERDATA_RESPONSE_VALUE:
+                raise RconProtocolError("RCON 命令响应类型不匹配")
+            response_parts.append(response)

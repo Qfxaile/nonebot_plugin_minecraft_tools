@@ -2,10 +2,7 @@ from __future__ import annotations
 
 import re
 
-from nonebot.adapters.minecraft import PlayerCommandEvent
-
 from .state import ServerPlayerState
-from .translations import load_command_translations, translate_command
 
 
 PLAYER_COUNT_PATTERNS = (
@@ -66,33 +63,12 @@ def parse_list_response(response: str) -> tuple[int | None, set[str], bool]:
     return online_count, players, names_complete
 
 
-def format_command_message(event: PlayerCommandEvent) -> str:
-    """优先显示中文命令说明，无法匹配时回退到原始命令。"""
-
-    player_name = event.player.nickname
-    raw_command = event.command.strip()
-    command = raw_command[1:] if raw_command.startswith("/") else raw_command
-    translated_command = translate_command(command, load_command_translations())
-    if translated_command:
-        command_text = translated_command
-    else:
-        command_parts = command.split(maxsplit=1)
-        command_text = f"/{command_parts[0]}" if command_parts else "/"
-        if len(command_parts) == 2:
-            command_text += "（参数已隐藏）"
-    return f"[MC命令] {player_name} 执行了：{command_text}"
-
-
 def format_player_names(state: ServerPlayerState) -> str:
-    """格式化玩家名单，并明确标识名单是否完整。"""
+    """格式化玩家名单。"""
 
     if not state.players:
-        return "暂无玩家在线" if state.online_count == 0 else "名单同步中"
-
-    names = ", ".join(sorted(state.players, key=str.casefold))
-    if not state.names_complete:
-        return f"{names}（已知名单）"
-    return names
+        return "暂无玩家在线" if state.online_count == 0 else "名单同步失败"
+    return ", ".join(sorted(state.players, key=str.casefold))
 
 
 def format_status_card(state: ServerPlayerState) -> str:
@@ -109,35 +85,12 @@ def format_status_card(state: ServerPlayerState) -> str:
     return "\n".join(lines)
 
 
-def format_change_card(
-    state: ServerPlayerState,
-    player_name: str,
-    joined: bool,
-    session_duration: float | None = None,
-) -> str:
-    """生成玩家加入或退出时的通知卡片。"""
-
-    change = (
-        f"📈 {player_name} 加入了服务器"
-        if joined
-        else f"📉 {player_name} 离开了服务器"
-    )
-    lines = [
-        change,
-        f"👥 当前在线：{state.online_count} 人",
-        f"🎲 玩家：{format_player_names(state)}",
-    ]
-    if not joined and session_duration is not None:
-        lines.append(f"本次游玩时长：{format_duration(session_duration)}")
-    return "\n".join(lines)
-
-
 def format_poll_change_card(
     previous: ServerPlayerState,
     current: ServerPlayerState,
     left_player_durations: dict[str, float] | None = None,
 ) -> str:
-    """生成轮询发现状态变化时的通知卡片。"""
+    """生成 RCON 轮询发现状态变化时的通知卡片。"""
 
     if not current.available:
         return "🔴 Minecraft 服务连接失效"

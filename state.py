@@ -25,11 +25,11 @@ GROUP_MESSAGE_WORKERS: dict[int, asyncio.Task[None]] = {}
 GROUP_MESSAGE_PENDING: dict[int, dict[str, int]] = {}
 GROUP_MESSAGE_RECENT: dict[int, tuple[str, float]] = {}
 
-# 记录已经处理过的退出事件；玩家重新上线后会清除对应记录。
-PLAYER_QUIT_EVENTS: dict[str, set[str]] = {}
-
 # 全局轮询任务。
 MONITOR_TASK: asyncio.Task[None] | None = None
+
+# 服务失联后尚未成功按最后观测时间截断会话。
+SESSION_TRUNCATION_PENDING = False
 
 
 def copy_server_state(state: ServerPlayerState) -> ServerPlayerState:

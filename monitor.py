@@ -4,50 +4,85 @@ import asyncio
 from collections.abc import Awaitable, Callable
 
 from nonebot import get_driver, logger
-from nonebot.adapters.minecraft import Bot as MinecraftBot
 
 from . import state as runtime_state
-from .bots import find_minecraft_bot, get_minecraft_bots
 from .config import (
     RCON_COMMAND_TIMEOUT,
+    SERVER_NAME,
     get_poll_interval,
-    load_targets,
+    load_rcon_config,
     monitor_enabled,
 )
 from .formatters import format_poll_change_card, parse_list_response
-from .messages import broadcast_to_targets
+from .messages import broadcast_to_group
 from .playtime import (
     close_all_sessions,
     get_current_session_duration,
     recover_stale_sessions,
     sync_online_players,
 )
-from .state import (
-    PLAYER_QUIT_EVENTS,
-    POLL_STATES,
-    SERVER_STATES,
-    ServerPlayerState,
-    copy_server_state,
-)
+from .rcon import RconClient
+from .state import POLL_STATES, SERVER_STATES, ServerPlayerState, copy_server_state
 
 
-FindMinecraftBot = Callable[[str], MinecraftBot | None]
-BroadcastMessage = Callable[[str, str], Awaitable[None]]
+ExecuteList = Callable[[], Awaitable[str]]
+BroadcastMessage = Callable[[str], Awaitable[None]]
+POLL_LOCK = asyncio.Lock()
+RCON_CLIENT: RconClient | None = None
+RCON_CLIENT_SETTINGS: tuple[str, int, str] | None = None
 
 
-def remember_event_state(server_name: str, state: ServerPlayerState) -> None:
-    """事件通知已入队后同步轮询基线，避免下一次轮询重复通知。"""
+async def execute_list_command() -> str:
+    """使用当前配置直接通过 RCON 执行 `list`。"""
 
-    previous_poll_state = POLL_STATES.get(server_name)
-    if previous_poll_state is None or previous_poll_state.available:
-        POLL_STATES[server_name] = copy_server_state(state)
+    global RCON_CLIENT, RCON_CLIENT_SETTINGS
+
+    settings = load_rcon_config()
+    current_settings = (settings.host, settings.port, settings.password)
+    if RCON_CLIENT is not None and RCON_CLIENT_SETTINGS != current_settings:
+        await close_rcon_client()
+    if RCON_CLIENT is None:
+        RCON_CLIENT = RconClient(
+            settings.host,
+            settings.port,
+            settings.password,
+            timeout=RCON_COMMAND_TIMEOUT,
+        )
+        RCON_CLIENT_SETTINGS = current_settings
+    return await RCON_CLIENT.list_players()
+
+
+async def close_rcon_client() -> None:
+    """关闭并清除当前持久 RCON 客户端。"""
+
+    global RCON_CLIENT, RCON_CLIENT_SETTINGS
+
+    client = RCON_CLIENT
+    RCON_CLIENT = None
+    RCON_CLIENT_SETTINGS = None
+    if client is not None:
+        await client.close()
+
+
+async def _read_complete_player_list(
+    execute_list: ExecuteList,
+) -> tuple[int, set[str]]:
+    """执行 `list` 并只接受人数与名单完全一致的结果。"""
+
+    response = await execute_list()
+    count, players, names_complete = parse_list_response(str(response))
+    if count is None:
+        raise ValueError("无法从 list 命令输出解析在线人数")
+    if not names_complete:
+        raise ValueError("list 命令返回的玩家名单不完整")
+    return count, players
 
 
 def poll_state_changed(
     previous: ServerPlayerState,
     current: ServerPlayerState,
 ) -> bool:
-    """判断服务可用性、在线人数或玩家名单是否发生变化。"""
+    """判断服务可用性或完整玩家名单是否发生变化。"""
 
     return (
         previous.available != current.available
@@ -56,58 +91,68 @@ def poll_state_changed(
     )
 
 
-def monitored_server_names() -> list[str]:
-    """汇总显式配置、当前连接和历史已知的服务器名称。"""
+async def _truncate_pending_sessions() -> bool:
+    """尝试完成失联会话截断；失败时保留标记供后续轮询重试。"""
 
-    server_names = [name for name in load_targets() if name != "*"]
-    known_server_names = [bot.self_id for bot in get_minecraft_bots()]
-    known_server_names.extend(SERVER_STATES)
-    for server_name in known_server_names:
-        if server_name not in server_names:
-            server_names.append(server_name)
-    return server_names
+    if not runtime_state.SESSION_TRUNCATION_PENDING:
+        return True
+    try:
+        await asyncio.to_thread(close_all_sessions)
+    except Exception:
+        logger.exception("按最后成功观测时间关闭游玩会话失败")
+        return False
+    runtime_state.SESSION_TRUNCATION_PENDING = False
+    return True
 
 
 async def poll_server_state(
-    server_name: str,
     *,
-    find_bot: FindMinecraftBot = find_minecraft_bot,
-    broadcast: BroadcastMessage = broadcast_to_targets,
+    execute_list: ExecuteList = execute_list_command,
+    broadcast: BroadcastMessage = broadcast_to_group,
 ) -> ServerPlayerState:
-    """主动轮询单个服务器，并在状态变化时加入通知队列。"""
+    """轮询唯一服务器，并在状态变化时加入通知队列。"""
 
-    state = SERVER_STATES.setdefault(server_name, ServerPlayerState())
-    previous = copy_server_state(POLL_STATES.get(server_name, ServerPlayerState()))
+    async with POLL_LOCK:
+        return await _poll_server_state(execute_list=execute_list, broadcast=broadcast)
+
+
+async def _poll_server_state(
+    *,
+    execute_list: ExecuteList,
+    broadcast: BroadcastMessage,
+) -> ServerPlayerState:
+    """在持有轮询锁时处理一次状态转换。"""
+
+    state = SERVER_STATES.setdefault(SERVER_NAME, ServerPlayerState())
+    previous = copy_server_state(POLL_STATES.get(SERVER_NAME, ServerPlayerState()))
     left_player_durations: dict[str, float] = {}
-    bot = find_bot(server_name)
 
-    if bot is None:
+    try:
+        count, players = await _read_complete_player_list(execute_list)
+    except Exception as exc:
+        if previous.initialized and previous.available:
+            runtime_state.SESSION_TRUNCATION_PENDING = True
+        await _truncate_pending_sessions()
         state.available = False
         state.initialized = True
+        logger.debug(f"RCON 轮询 Minecraft 服务失败: {exc}")
     else:
-        try:
-            response = await asyncio.wait_for(
-                bot.send_rcon_command(command="list"),
-                timeout=RCON_COMMAND_TIMEOUT,
-            )
-            count, players, names_complete = parse_list_response(str(response))
-            if count is None:
-                raise ValueError("无法从 list 命令输出解析在线人数")
-        except Exception as exc:
+        sessions_ready = await _truncate_pending_sessions()
+        if not sessions_ready:
             state.available = False
             state.initialized = True
-            logger.debug(f"轮询 Minecraft 服务器 {server_name} 失败: {exc}")
         else:
             state.available = True
             state.online_count = count
             state.players = players
-            state.names_complete = names_complete
+            state.names_complete = True
             state.initialized = True
+
             for player_name in previous.players - players:
                 try:
                     duration = await asyncio.to_thread(
                         get_current_session_duration,
-                        server_name,
+                        SERVER_NAME,
                         player_name,
                         at_last_seen=previous.initialized and not previous.available,
                     )
@@ -116,54 +161,68 @@ async def poll_server_state(
                     continue
                 if duration is not None:
                     left_player_durations[player_name] = duration
+
             try:
-                sync_kwargs = {
-                    "names_complete": names_complete,
-                }
+                sync_kwargs = {"names_complete": True}
                 if previous.initialized and not previous.available:
                     sync_kwargs["end_missing_at_last_seen"] = True
                 await asyncio.to_thread(
                     sync_online_players,
-                    server_name,
+                    SERVER_NAME,
                     players,
                     **sync_kwargs,
                 )
             except Exception:
-                logger.exception(f"记录服务器 {server_name} 游玩时长失败")
-            quit_events = PLAYER_QUIT_EVENTS.get(server_name)
-            if quit_events is not None:
-                quit_events.difference_update(players)
-                if not quit_events:
-                    PLAYER_QUIT_EVENTS.pop(server_name, None)
+                logger.exception("记录 Minecraft 游玩时长失败")
 
     if not previous.initialized:
-        # 首次成功轮询只建立基线；首次即失效则需要主动告警一次。
         if not state.available:
-            await broadcast(server_name, format_poll_change_card(previous, state))
-        POLL_STATES[server_name] = copy_server_state(state)
+            await broadcast(format_poll_change_card(previous, state))
+        POLL_STATES[SERVER_NAME] = copy_server_state(state)
         return state
 
     if poll_state_changed(previous, state):
         await broadcast(
-            server_name,
             format_poll_change_card(
                 previous,
                 state,
                 left_player_durations=left_player_durations,
-            ),
+            )
         )
-    POLL_STATES[server_name] = copy_server_state(state)
+    POLL_STATES[SERVER_NAME] = copy_server_state(state)
     return state
 
 
-async def poll_all_servers_once() -> None:
-    """轮询全部目标服务器，单服异常不会影响其他服务器。"""
+async def query_server_state(
+    *,
+    execute_list: ExecuteList = execute_list_command,
+) -> ServerPlayerState:
+    """立即读取状态，但不消费自动通知基线或变更游玩会话。"""
 
-    for server_name in monitored_server_names():
+    async with POLL_LOCK:
+        state = SERVER_STATES.setdefault(SERVER_NAME, ServerPlayerState())
         try:
-            await poll_server_state(server_name)
-        except Exception:
-            logger.exception(f"轮询 Minecraft 服务器 {server_name} 时出现未预期错误")
+            count, players = await _read_complete_player_list(execute_list)
+        except Exception as exc:
+            state.available = False
+            state.initialized = True
+            logger.debug(f"RCON 查询 Minecraft 服务失败: {exc}")
+        else:
+            state.available = True
+            state.online_count = count
+            state.players = players
+            state.names_complete = True
+            state.initialized = True
+        return state
+
+
+async def poll_all_servers_once() -> None:
+    """兼容旧函数名；当前仅轮询唯一配置的服务器。"""
+
+    try:
+        await poll_server_state()
+    except Exception:
+        logger.exception("轮询 Minecraft 服务时出现未预期错误")
 
 
 async def monitor_loop() -> None:
@@ -177,24 +236,26 @@ async def monitor_loop() -> None:
 
 @get_driver().on_startup
 async def start_minecraft_monitor() -> None:
-    """启动 Minecraft 状态轮询任务。"""
+    """恢复遗留会话并启动唯一的 RCON 轮询任务。"""
 
-    monitor_task = runtime_state.MONITOR_TASK
-    if monitor_task is None or monitor_task.done():
-        try:
-            await asyncio.to_thread(recover_stale_sessions)
-        except Exception:
-            logger.exception("恢复 Minecraft 游玩时长会话失败")
+    try:
+        await asyncio.to_thread(recover_stale_sessions)
+    except Exception:
+        runtime_state.SESSION_TRUNCATION_PENDING = True
+        logger.exception("恢复 Minecraft 游玩时长会话失败")
+    else:
+        runtime_state.SESSION_TRUNCATION_PENDING = False
+
+    if runtime_state.MONITOR_TASK is None or runtime_state.MONITOR_TASK.done():
         runtime_state.MONITOR_TASK = asyncio.create_task(
             monitor_loop(),
-            name="minecraft-state-monitor",
+            name="minecraft-rcon-monitor",
         )
-        logger.info(f"Minecraft 状态轮询已启动，间隔 {get_poll_interval():g} 秒")
 
 
 @get_driver().on_shutdown
 async def stop_minecraft_background_tasks() -> None:
-    """停止轮询和可靠发送后台任务。"""
+    """停止轮询和消息发送后台任务。"""
 
     tasks = [
         task
@@ -210,6 +271,11 @@ async def stop_minecraft_background_tasks() -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
     try:
+        await close_rcon_client()
+    except Exception:
+        logger.exception("关闭持久 RCON 连接失败")
+
+    try:
         await asyncio.to_thread(close_all_sessions)
     except Exception:
         logger.exception("关闭 Minecraft 游玩时长会话失败")
@@ -219,4 +285,4 @@ async def stop_minecraft_background_tasks() -> None:
     runtime_state.GROUP_MESSAGE_QUEUES.clear()
     runtime_state.GROUP_MESSAGE_PENDING.clear()
     runtime_state.GROUP_MESSAGE_RECENT.clear()
-    runtime_state.PLAYER_QUIT_EVENTS.clear()
+    runtime_state.SESSION_TRUNCATION_PENDING = False
