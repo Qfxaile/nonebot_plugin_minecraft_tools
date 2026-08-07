@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import asyncio
 
-from nonebot import logger
 from nonebot.adapters.onebot.v11 import MessageSegment
 from nonebot_plugin_apscheduler import scheduler
 
 from .config import SERVER_NAME, get_group_id
 from .handlers import build_playtime_result
+from .log import logger
 from .messages import get_onebot
 from .playtime_cards import render_playtime_card
 
@@ -21,9 +21,10 @@ from .playtime_cards import render_playtime_card
 async def send_daily_playtime_report() -> None:
     """每天零点向唯一目标群发送一次 MC 时长统计。"""
 
+    logger.info("开始生成 Minecraft 每日游玩时长报告")
     onebot = get_onebot()
     if onebot is None:
-        logger.debug("每日 Minecraft 时长日报跳过：当前没有 OneBot 连接")
+        logger.warning("每日 Minecraft 时长日报跳过：当前没有 OneBot 连接")
         return
 
     try:
@@ -44,6 +45,11 @@ async def send_daily_playtime_report() -> None:
             else text_message
         )
         await onebot.send_group_msg(group_id=group_id, message=message)
+        message_type = "图片" if image_data is not None else "文字"
+        logger.info(
+            f"Minecraft 每日游玩时长报告已发送到群 {group_id}，"
+            f"消息类型: {message_type}"
+        )
     except Exception:
         logger.exception(f"发送每日 Minecraft 时长日报到群 {group_id} 失败")
 

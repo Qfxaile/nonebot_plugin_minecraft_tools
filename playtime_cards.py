@@ -6,7 +6,7 @@ from pathlib import Path
 import random
 from typing import Any
 
-from nonebot import logger, require
+from nonebot import require
 
 
 # htmlrender 作为库插件按需加载。
@@ -14,6 +14,7 @@ require("nonebot_plugin_htmlrender")
 from nonebot_plugin_htmlrender import render_template
 
 from .formatters import format_duration
+from .log import logger
 
 
 TEMPLATE_DIR = Path(__file__).parent / "templates" / "playtime"

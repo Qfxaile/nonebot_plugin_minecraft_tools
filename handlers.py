@@ -4,13 +4,14 @@ import asyncio
 import re
 from typing import Any
 
-from nonebot import logger, on_message
+from nonebot import on_message
 from nonebot.adapters.onebot.v11 import GroupMessageEvent
 from nonebot.adapters.onebot.v11 import MessageSegment
 from nonebot.adapters.onebot.v11.permission import GROUP
 
 from .config import SERVER_NAME, get_group_id
 from .formatters import format_duration, format_status_card
+from .log import logger
 from .monitor import query_server_state
 from .playtime import get_playtime, get_playtimes
 from .playtime_cards import (

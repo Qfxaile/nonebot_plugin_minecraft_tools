@@ -35,6 +35,11 @@ class RconProtocolError(RconError):
     """RCON 数据包不符合协议。"""
 
 
+ConnectingCallback = Callable[[str, int, bool], None]
+ConnectedCallback = Callable[[str, int, bool], None]
+RetryCallback = Callable[[int, RconError], None]
+
+
 def encode_packet(request_id: int, packet_type: int, body: str) -> bytes:
     """编码一个 Minecraft RCON 数据包。"""
 
@@ -80,16 +85,23 @@ class RconClient:
         *,
         timeout: float,
         open_connection: OpenConnection = asyncio.open_connection,
+        on_connecting: ConnectingCallback | None = None,
+        on_connected: ConnectedCallback | None = None,
+        on_retry: RetryCallback | None = None,
     ) -> None:
         self.host = host
         self.port = port
         self._password = password
         self.timeout = timeout
         self._open_connection = open_connection
+        self._on_connecting = on_connecting
+        self._on_connected = on_connected
+        self._on_retry = on_retry
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._lock = asyncio.Lock()
         self._next_request_id = 1
+        self._connection_attempts = 0
 
     async def list_players(self) -> str:
         """复用已鉴权连接执行唯一允许的 `list` 命令。"""
@@ -113,6 +125,8 @@ class RconClient:
                 except RconError as exc:
                     error = exc
 
+                if attempt == 0 and self._on_retry is not None:
+                    self._on_retry(attempt + 1, error)
                 await self._disconnect()
                 if attempt == 1:
                     raise error
@@ -135,8 +149,10 @@ class RconClient:
             encode_packet(request_id, SERVERDATA_EXECCOMMAND, "list")
         )
         await self._writer.drain()
+        first_response = await read_packet(self._reader)
         # 发送非命令控制包作为响应边界；服务端按接收顺序处理数据包，
-        # 标记响应只会在当前 list 的全部响应包之后到达。
+        # 必须先读取首个命令响应，避免 Minecraft 将连续发送的两个包
+        # 在同一次 TCP 读取中当成一个非法包并主动断开连接。
         self._writer.write(
             encode_packet(marker_id, SERVERDATA_RESPONSE_MARKER, "")
         )
@@ -145,6 +161,7 @@ class RconClient:
             self._reader,
             request_id,
             marker_id,
+            first_response,
         )
 
     async def _ensure_connected(self) -> None:
@@ -161,6 +178,10 @@ class RconClient:
         if reader is not None or writer is not None:
             await self._disconnect()
 
+        reconnecting = self._connection_attempts > 0
+        if self._on_connecting is not None:
+            self._on_connecting(self.host, self.port, reconnecting)
+        self._connection_attempts += 1
         reader, writer = await self._open_connection(self.host, self.port)
         self._reader = reader
         self._writer = writer
@@ -176,6 +197,8 @@ class RconClient:
         except Exception:
             await self._disconnect()
             raise
+        if self._on_connected is not None:
+            self._on_connected(self.host, self.port, reconnecting)
 
     async def _disconnect(self) -> None:
         writer = self._writer
@@ -197,12 +220,13 @@ class RconClient:
         reader: asyncio.StreamReader,
         request_id: int,
         marker_id: int,
+        first_response: tuple[int, int, str],
     ) -> str:
         """合并同一 `list` 命令在边界标记之前的全部响应包。"""
 
         response_parts: list[str] = []
+        response_id, response_type, response = first_response
         while True:
-            response_id, response_type, response = await read_packet(reader)
             if response_id == marker_id:
                 if response_type != SERVERDATA_RESPONSE_VALUE:
                     raise RconProtocolError("RCON 响应结束标记类型不匹配")
@@ -214,3 +238,4 @@ class RconClient:
             if response_type != SERVERDATA_RESPONSE_VALUE:
                 raise RconProtocolError("RCON 命令响应类型不匹配")
             response_parts.append(response)
+            response_id, response_type, response = await read_packet(reader)

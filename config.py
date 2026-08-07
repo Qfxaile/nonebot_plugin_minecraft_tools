@@ -5,7 +5,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from nonebot import get_driver, logger
+from nonebot import get_driver
+
+from .log import logger
 
 
 CONFIG_KEY_RCON_HOST = "minecraft_rcon_host"
