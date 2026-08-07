@@ -11,16 +11,19 @@ from .config import (
     CONFIG_KEY_GROUP_ID,
     CONFIG_KEY_MONITOR_ENABLED,
     CONFIG_KEY_POLL_INTERVAL,
+    CONFIG_KEY_QQ_CHAT_PREFIX,
     CONFIG_KEY_RCON_HOST,
     CONFIG_KEY_RCON_PASSWORD,
     CONFIG_KEY_RCON_PORT,
     DEFAULT_POLL_INTERVAL,
+    DEFAULT_QQ_CHAT_PREFIX,
     MIN_POLL_INTERVAL,
     RCON_COMMAND_TIMEOUT,
     SERVER_NAME,
     RconConfig,
     get_group_id,
     get_poll_interval,
+    get_qq_chat_prefix,
     load_rcon_config,
     monitor_enabled,
 )
@@ -35,6 +38,7 @@ from .formatters import (
 from .handlers import build_playtime_result
 from .messages import broadcast_to_group, group_message_worker
 from .monitor import (
+    broadcast_chat_to_minecraft,
     close_rcon_client,
     execute_list_command,
     poll_all_servers_once,
@@ -49,10 +53,11 @@ from .state import ServerPlayerState
 
 __plugin_meta__ = PluginMetadata(
     name="Minecraft Tools",
-    description="通过 RCON list 监控 Minecraft 玩家状态并推送到 QQ 群。",
+    description="通过 RCON 连接 Minecraft，并在 QQ 群与游戏之间转发状态和聊天。",
     usage=(
         "配置 Minecraft RCON 和唯一目标群后自动推送玩家加入、退出通知；"
-        "发送 /MC状态 查询在线玩家，发送 /MC时长 查询游玩时长。"
+        "发送 /MC状态 查询在线玩家，发送 /MC时长 查询游玩时长；"
+        "目标群普通消息会转发到 Minecraft。"
     ),
 )
 
@@ -66,8 +71,10 @@ GROUP_MESSAGE_RECENT = _state.GROUP_MESSAGE_RECENT
 
 mc_status_matcher = _handlers.mc_status_matcher
 mc_playtime_matcher = _handlers.mc_playtime_matcher
+qq_relay_matcher = _handlers.qq_relay_matcher
 handle_mc_status = _handlers.handle_mc_status
 handle_mc_playtime = _handlers.handle_mc_playtime
+handle_qq_relay = _handlers.handle_qq_relay
 
 
 def __getattr__(name: str):
@@ -79,6 +86,8 @@ def __getattr__(name: str):
 
 
 __all__ = [
+    "CONFIG_KEY_QQ_CHAT_PREFIX",
+    "DEFAULT_QQ_CHAT_PREFIX",
     "GROUP_MESSAGE_PENDING",
     "GROUP_MESSAGE_QUEUES",
     "GROUP_MESSAGE_RECENT",
@@ -91,6 +100,7 @@ __all__ = [
     "RconError",
     "RconProtocolError",
     "ServerPlayerState",
+    "broadcast_chat_to_minecraft",
     "broadcast_to_group",
     "build_playtime_result",
     "close_rcon_client",
@@ -100,12 +110,15 @@ __all__ = [
     "format_status_card",
     "get_group_id",
     "get_poll_interval",
+    "get_qq_chat_prefix",
     "group_message_worker",
     "handle_mc_playtime",
     "handle_mc_status",
+    "handle_qq_relay",
     "load_rcon_config",
     "mc_playtime_matcher",
     "mc_status_matcher",
+    "qq_relay_matcher",
     "monitor_enabled",
     "parse_list_response",
     "poll_all_servers_once",

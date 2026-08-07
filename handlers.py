@@ -5,21 +5,29 @@ import re
 from typing import Any
 
 from nonebot import on_message
+from nonebot.adapters.onebot.v11 import Bot
 from nonebot.adapters.onebot.v11 import GroupMessageEvent
 from nonebot.adapters.onebot.v11 import MessageSegment
 from nonebot.adapters.onebot.v11.permission import GROUP
 
-from .config import SERVER_NAME, get_group_id
+from .config import SERVER_NAME, get_group_id, get_qq_chat_prefix
 from .formatters import format_duration, format_status_card
 from .log import logger
-from .monitor import query_server_state
+from .monitor import broadcast_chat_to_minecraft, query_server_state
 from .playtime import get_playtime, get_playtimes
 from .playtime_cards import (
     PlaytimeCardSection,
     build_playtime_card_player,
     render_playtime_card,
 )
+from .qq_relay import build_qq_relay_message
 from .state import SERVER_STATES, ServerPlayerState
+
+
+MC_PLAYTIME_PATTERN = re.compile(
+    r"/(?:本次|今日|本周|本月|总)MC时长|/MC时长(?:\s+.+)?",
+    flags=re.IGNORECASE,
+)
 
 
 def servers_for_group(group_id: int) -> list[str]:
@@ -37,10 +45,28 @@ def group_has_target_config(group_id: int) -> bool:
     return bool(servers_for_group(group_id))
 
 
+def is_mc_status_command(text: str) -> bool:
+    """判断文本是否为 MC 状态查询命令。"""
+
+    return text.strip().casefold() == "/mc状态".casefold()
+
+
+def is_mc_playtime_command(text: str) -> bool:
+    """判断文本是否为现有 MC 时长查询命令。"""
+
+    return MC_PLAYTIME_PATTERN.fullmatch(text.strip()) is not None
+
+
+def is_minecraft_plugin_command(text: str) -> bool:
+    """判断文本是否会触发本插件已有命令。"""
+
+    return is_mc_status_command(text) or is_mc_playtime_command(text)
+
+
 def mc_status_rule(event: GroupMessageEvent) -> bool:
     """识别 MC 状态查询。"""
 
-    return event.get_plaintext().strip().casefold() == "/mc状态".casefold()
+    return is_mc_status_command(event.get_plaintext())
 
 
 mc_status_matcher = on_message(
@@ -54,14 +80,7 @@ mc_status_matcher = on_message(
 def mc_playtime_rule(event: GroupMessageEvent) -> bool:
     """识别游玩时长查询命令。"""
 
-    text = event.get_plaintext().strip()
-    return bool(
-        re.fullmatch(
-            r"/(?:本次|今日|本周|本月|总)MC时长|/MC时长(?:\s+.+)?",
-            text,
-            flags=re.IGNORECASE,
-        )
-    )
+    return is_mc_playtime_command(event.get_plaintext())
 
 
 mc_playtime_matcher = on_message(
@@ -70,6 +89,42 @@ mc_playtime_matcher = on_message(
     priority=1,
     block=True,
 )
+
+
+def qq_relay_rule(event: GroupMessageEvent) -> bool:
+    """只接收目标群中不会触发本插件命令的消息。"""
+
+    try:
+        if event.group_id != get_group_id():
+            return False
+    except ValueError:
+        return False
+    return not is_minecraft_plugin_command(event.get_plaintext())
+
+
+qq_relay_matcher = on_message(
+    rule=qq_relay_rule,
+    permission=GROUP,
+    priority=10,
+    block=False,
+)
+
+
+@qq_relay_matcher.handle()
+async def handle_qq_relay(bot: Bot, event: GroupMessageEvent) -> None:
+    """将目标 QQ 群消息转换后通过 RCON 广播到 Minecraft。"""
+
+    message = await build_qq_relay_message(
+        event,
+        bot,
+        get_qq_chat_prefix(),
+    )
+    if message is None:
+        return
+    try:
+        await broadcast_chat_to_minecraft(message)
+    except Exception as exc:
+        logger.warning(f"QQ 群消息转发到 Minecraft 失败: {exc}")
 
 
 @mc_status_matcher.handle()

@@ -21,3 +21,6 @@ htmlcov/
 
 # 本地智能体协作指南
 /AGENTS.md
+
+docs/
+tests/

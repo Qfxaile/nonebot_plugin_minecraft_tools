@@ -53,8 +53,8 @@ def _log_rcon_retry(attempt: int, error: Exception) -> None:
     logger.warning(f"Minecraft RCON 操作失败: {error}，正在进行第 {attempt} 次重试")
 
 
-async def execute_list_command() -> str:
-    """使用当前配置直接通过 RCON 执行 `list`。"""
+async def _get_rcon_client() -> RconClient:
+    """按当前配置创建或复用唯一的持久 RCON 客户端。"""
 
     global RCON_CLIENT, RCON_CLIENT_SETTINGS
 
@@ -73,7 +73,21 @@ async def execute_list_command() -> str:
             on_retry=_log_rcon_retry,
         )
         RCON_CLIENT_SETTINGS = current_settings
-    return await RCON_CLIENT.list_players()
+    return RCON_CLIENT
+
+
+async def execute_list_command() -> str:
+    """使用当前配置直接通过 RCON 执行 `list`。"""
+
+    client = await _get_rcon_client()
+    return await client.list_players()
+
+
+async def broadcast_chat_to_minecraft(message: str) -> None:
+    """复用当前持久连接，将 QQ 文本广播到 Minecraft。"""
+
+    client = await _get_rcon_client()
+    await client.broadcast_chat(message)
 
 
 async def close_rcon_client() -> None:

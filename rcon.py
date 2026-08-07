@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import struct
 from collections.abc import Awaitable, Callable
+from typing import TypeVar
 
 
 SERVERDATA_RESPONSE_VALUE = 0
@@ -21,6 +23,7 @@ OpenConnection = Callable[
     [str, int],
     Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]],
 ]
+T = TypeVar("T")
 
 
 class RconError(Exception):
@@ -107,31 +110,23 @@ class RconClient:
         """复用已鉴权连接执行唯一允许的 `list` 命令。"""
 
         async with self._lock:
-            for attempt in range(2):
-                try:
-                    return await asyncio.wait_for(
-                        self._list_players(),
-                        timeout=self.timeout,
-                    )
-                except RconAuthenticationError:
-                    await self._disconnect()
-                    raise
-                except asyncio.TimeoutError as exc:
-                    error = RconError("RCON 操作超时")
-                    error.__cause__ = exc
-                except (ConnectionError, OSError, asyncio.IncompleteReadError) as exc:
-                    error = RconError("RCON 连接中断")
-                    error.__cause__ = exc
-                except RconError as exc:
-                    error = exc
+            return await self._run_with_retry(
+                lambda: self._execute_command("list")
+            )
 
-                if attempt == 0 and self._on_retry is not None:
-                    self._on_retry(attempt + 1, error)
-                await self._disconnect()
-                if attempt == 1:
-                    raise error
+    async def broadcast_chat(self, message: str) -> None:
+        """通过固定的 `tellraw @a` 将纯文本广播到在线玩家。"""
 
-            raise RuntimeError("无法到达的 RCON 重试分支")
+        component = json.dumps(
+            {"text": message},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        command = f"tellraw @a {component}"
+        async with self._lock:
+            await self._run_with_retry(
+                lambda: self._execute_command(command)
+            )
 
     async def close(self) -> None:
         """关闭当前持久连接；未连接时可安全重复调用。"""
@@ -139,14 +134,48 @@ class RconClient:
         async with self._lock:
             await self._disconnect()
 
-    async def _list_players(self) -> str:
+    async def _run_with_retry(
+        self,
+        operation: Callable[[], Awaitable[T]],
+    ) -> T:
+        """执行一次 RCON 操作，连接类错误至多立即重试一次。"""
+
+        for attempt in range(2):
+            try:
+                return await asyncio.wait_for(
+                    operation(),
+                    timeout=self.timeout,
+                )
+            except RconAuthenticationError:
+                await self._disconnect()
+                raise
+            except asyncio.TimeoutError as exc:
+                error = RconError("RCON 操作超时")
+                error.__cause__ = exc
+            except (ConnectionError, OSError, asyncio.IncompleteReadError) as exc:
+                error = RconError("RCON 连接中断")
+                error.__cause__ = exc
+            except RconError as exc:
+                error = exc
+
+            if attempt == 0 and self._on_retry is not None:
+                self._on_retry(attempt + 1, error)
+            await self._disconnect()
+            if attempt == 1:
+                raise error
+
+        raise RuntimeError("无法到达的 RCON 重试分支")
+
+    async def _execute_command(self, command: str) -> str:
+        """通过私有入口执行由公开方法固定构造的 RCON 命令。"""
+
         await self._ensure_connected()
         assert self._reader is not None
         assert self._writer is not None
         request_id = self._take_request_id()
         marker_id = self._take_request_id()
         self._writer.write(
-            encode_packet(request_id, SERVERDATA_EXECCOMMAND, "list")
+            encode_packet(request_id, SERVERDATA_EXECCOMMAND, command)
         )
         await self._writer.drain()
         first_response = await read_packet(self._reader)

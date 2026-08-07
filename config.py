@@ -18,6 +18,7 @@ CONFIG_KEY_GROUP_ID = "minecraft_group_id"
 CONFIG_KEY_MONITOR_ENABLED = "minecraft_monitor_enabled"
 CONFIG_KEY_POLL_INTERVAL = "minecraft_poll_interval"
 CONFIG_KEY_DAILY_REPORT_TIME = "minecraft_daily_report_time"
+CONFIG_KEY_QQ_CHAT_PREFIX = "minecraft_qq_chat_prefix"
 
 PLUGIN_DIR = Path(__file__).parent
 SERVER_NAME = "Minecraft"
@@ -25,6 +26,7 @@ DEFAULT_POLL_INTERVAL = 5.0
 MIN_POLL_INTERVAL = 1.0
 RCON_COMMAND_TIMEOUT = 10.0
 DEFAULT_DAILY_REPORT_TIME = "23:59:59"
+DEFAULT_QQ_CHAT_PREFIX = "QQ"
 _DEFAULT_DAILY_REPORT_TIME_PARTS = (23, 59, 59)
 _DAILY_REPORT_TIME_PATTERN = re.compile(
     r"(?P<hour>[01]\d|2[0-3]):(?P<minute>[0-5]\d):(?P<second>[0-5]\d)"
@@ -81,6 +83,15 @@ def get_group_id(config: Any | None = None) -> int:
     """返回唯一目标 QQ 群号。"""
 
     return load_rcon_config(config).group_id
+
+
+def get_qq_chat_prefix(config: Any | None = None) -> str:
+    """读取 QQ 到 Minecraft 的聊天前缀，空值回退为 QQ。"""
+
+    config = config if config is not None else get_driver().config
+    raw_value = getattr(config, CONFIG_KEY_QQ_CHAT_PREFIX, None)
+    value = "" if raw_value is None else str(raw_value).strip()
+    return value or DEFAULT_QQ_CHAT_PREFIX
 
 
 def monitor_enabled(config: Any | None = None) -> bool:
