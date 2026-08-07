@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -16,12 +17,18 @@ CONFIG_KEY_RCON_PASSWORD = "minecraft_rcon_password"
 CONFIG_KEY_GROUP_ID = "minecraft_group_id"
 CONFIG_KEY_MONITOR_ENABLED = "minecraft_monitor_enabled"
 CONFIG_KEY_POLL_INTERVAL = "minecraft_poll_interval"
+CONFIG_KEY_DAILY_REPORT_TIME = "minecraft_daily_report_time"
 
 PLUGIN_DIR = Path(__file__).parent
 SERVER_NAME = "Minecraft"
 DEFAULT_POLL_INTERVAL = 5.0
 MIN_POLL_INTERVAL = 1.0
 RCON_COMMAND_TIMEOUT = 10.0
+DEFAULT_DAILY_REPORT_TIME = "23:59:59"
+_DEFAULT_DAILY_REPORT_TIME_PARTS = (23, 59, 59)
+_DAILY_REPORT_TIME_PATTERN = re.compile(
+    r"(?P<hour>[01]\d|2[0-3]):(?P<minute>[0-5]\d):(?P<second>[0-5]\d)"
+)
 
 
 @dataclass(frozen=True)
@@ -114,3 +121,29 @@ def get_poll_interval(config: Any | None = None) -> float:
         )
         return MIN_POLL_INTERVAL
     return interval
+
+
+def get_daily_report_time(
+    config: Any | None = None,
+) -> tuple[int, int, int]:
+    """读取日报发送时间，非法配置回退到每天 23:59:59。"""
+
+    config = config if config is not None else get_driver().config
+    raw_value = getattr(config, CONFIG_KEY_DAILY_REPORT_TIME, None)
+    if raw_value is None:
+        return _DEFAULT_DAILY_REPORT_TIME_PARTS
+
+    value = raw_value if isinstance(raw_value, str) else str(raw_value)
+    match = _DAILY_REPORT_TIME_PATTERN.fullmatch(value)
+    if match is None:
+        logger.warning(
+            f"MINECRAFT_DAILY_REPORT_TIME 配置无效: {raw_value!r}，"
+            f"必须使用 HH:MM:SS 24 小时格式，回退到 {DEFAULT_DAILY_REPORT_TIME}"
+        )
+        return _DEFAULT_DAILY_REPORT_TIME_PARTS
+
+    return (
+        int(match.group("hour")),
+        int(match.group("minute")),
+        int(match.group("second")),
+    )

@@ -5,21 +5,27 @@ import asyncio
 from nonebot.adapters.onebot.v11 import MessageSegment
 from nonebot_plugin_apscheduler import scheduler
 
-from .config import SERVER_NAME, get_group_id
+from .config import SERVER_NAME, get_daily_report_time, get_group_id
 from .handlers import build_playtime_result
 from .log import logger
 from .messages import get_onebot
 from .playtime_cards import render_playtime_card
 
 
+DAILY_REPORT_HOUR, DAILY_REPORT_MINUTE, DAILY_REPORT_SECOND = (
+    get_daily_report_time()
+)
+
+
 @scheduler.scheduled_job(
     "cron",
-    hour=0,
-    minute=0,
+    hour=DAILY_REPORT_HOUR,
+    minute=DAILY_REPORT_MINUTE,
+    second=DAILY_REPORT_SECOND,
     id="minecraft_tools_daily_playtime",
 )
 async def send_daily_playtime_report() -> None:
-    """每天零点向唯一目标群发送一次 MC 时长统计。"""
+    """每天按配置时间向唯一目标群发送一次 MC 时长统计。"""
 
     logger.info("开始生成 Minecraft 每日游玩时长报告")
     onebot = get_onebot()
