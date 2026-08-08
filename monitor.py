@@ -90,6 +90,13 @@ async def broadcast_chat_to_minecraft(message: str) -> None:
     await client.broadcast_chat(message)
 
 
+async def execute_admin_command(command: str) -> str:
+    """复用当前持久连接执行一次管理员命令。"""
+
+    client = await _get_rcon_client()
+    return await client.execute_command(command)
+
+
 async def close_rcon_client() -> None:
     """关闭并清除当前持久 RCON 客户端。"""
 

@@ -38,6 +38,10 @@ class RconProtocolError(RconError):
     """RCON 数据包不符合协议。"""
 
 
+class RconCommandResultUnknownError(RconError):
+    """命令可能已经发送，但无法确认服务端执行结果。"""
+
+
 ConnectingCallback = Callable[[str, int, bool], None]
 ConnectedCallback = Callable[[str, int, bool], None]
 RetryCallback = Callable[[int, RconError], None]
@@ -78,7 +82,7 @@ async def read_packet(
 
 
 class RconClient:
-    """仅用于执行 `list` 的最小异步 RCON 客户端。"""
+    """复用单个已鉴权连接的最小异步 RCON 客户端。"""
 
     def __init__(
         self,
@@ -128,6 +132,37 @@ class RconClient:
                 lambda: self._execute_command(command)
             )
 
+    async def execute_command(self, command: str) -> str:
+        """最多发送一次管理员命令并返回服务端原始响应。"""
+
+        if not command.strip():
+            raise ValueError("Minecraft 管理员命令不能为空")
+
+        async with self._lock:
+            try:
+                return await asyncio.wait_for(
+                    self._execute_command(command),
+                    timeout=self.timeout,
+                )
+            except RconAuthenticationError:
+                await self._disconnect()
+                raise
+            except asyncio.TimeoutError as exc:
+                await self._disconnect()
+                raise RconCommandResultUnknownError(
+                    "RCON 管理员命令执行结果未知"
+                ) from exc
+            except (
+                ConnectionError,
+                OSError,
+                asyncio.IncompleteReadError,
+                RconProtocolError,
+            ) as exc:
+                await self._disconnect()
+                raise RconCommandResultUnknownError(
+                    "RCON 管理员命令执行结果未知"
+                ) from exc
+
     async def close(self) -> None:
         """关闭当前持久连接；未连接时可安全重复调用。"""
 
@@ -167,7 +202,7 @@ class RconClient:
         raise RuntimeError("无法到达的 RCON 重试分支")
 
     async def _execute_command(self, command: str) -> str:
-        """通过私有入口执行由公开方法固定构造的 RCON 命令。"""
+        """通过私有入口发送一条 RCON 命令并读取完整响应。"""
 
         await self._ensure_connected()
         assert self._reader is not None
@@ -251,7 +286,7 @@ class RconClient:
         marker_id: int,
         first_response: tuple[int, int, str],
     ) -> str:
-        """合并同一 `list` 命令在边界标记之前的全部响应包。"""
+        """合并同一命令在边界标记之前的全部响应包。"""
 
         response_parts: list[str] = []
         response_id, response_type, response = first_response

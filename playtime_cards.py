@@ -69,46 +69,22 @@ def build_playtime_card_player(
 
     if period is not None:
         label, tone = PERIOD_LABELS[period]
+        seconds = float(stats[period])
         metrics = (
-            PlaytimeCardMetric(
-                label,
-                format_duration(float(stats[period])),
-                float(stats[period]),
-                tone,
-            ),
-        )
+            PlaytimeCardMetric(label, format_duration(seconds), seconds, tone),
+        ) if seconds > 0 else ()
     else:
-        metrics = (
-            PlaytimeCardMetric(
-                "本次在线",
-                format_duration(float(stats["current"])),
-                float(stats["current"]),
-                "cyan",
-            ),
-            PlaytimeCardMetric(
-                "今日",
-                format_duration(float(stats["today"])),
-                float(stats["today"]),
-                "green",
-            ),
-            PlaytimeCardMetric(
-                "本周",
-                format_duration(float(stats["week"])),
-                float(stats["week"]),
-                "blue",
-            ),
-            PlaytimeCardMetric(
-                "本月",
-                format_duration(float(stats["month"])),
-                float(stats["month"]),
-                "purple",
-            ),
-            PlaytimeCardMetric(
-                "总时长",
-                format_duration(float(stats["total"])),
-                float(stats["total"]),
-                "gold",
-            ),
+        metric_definitions = (
+            ("current", "本次在线", "cyan"),
+            ("today", "今日", "green"),
+            ("week", "本周", "blue"),
+            ("month", "本月", "purple"),
+            ("total", "总时长", "gold"),
+        )
+        metrics = tuple(
+            PlaytimeCardMetric(label, format_duration(seconds), seconds, tone)
+            for key, label, tone in metric_definitions
+            if (seconds := float(stats[key])) > 0
         )
     return PlaytimeCardPlayer(
         name=player_name,

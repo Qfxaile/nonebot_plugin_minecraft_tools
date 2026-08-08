@@ -9,11 +9,16 @@ from nonebot.adapters.onebot.v11 import Bot
 from nonebot.adapters.onebot.v11 import GroupMessageEvent
 from nonebot.adapters.onebot.v11 import MessageSegment
 from nonebot.adapters.onebot.v11.permission import GROUP
+from nonebot.permission import SUPERUSER
 
 from .config import SERVER_NAME, get_group_id, get_qq_chat_prefix
 from .formatters import format_duration, format_status_card
 from .log import logger
-from .monitor import broadcast_chat_to_minecraft, query_server_state
+from .monitor import (
+    broadcast_chat_to_minecraft,
+    execute_admin_command,
+    query_server_state,
+)
 from .playtime import get_playtime, get_playtimes
 from .playtime_cards import (
     PlaytimeCardSection,
@@ -21,6 +26,12 @@ from .playtime_cards import (
     render_playtime_card,
 )
 from .qq_relay import build_qq_relay_message
+from .rcon import (
+    RconAuthenticationError,
+    RconCommandResultUnknownError,
+    RconError,
+    RconProtocolError,
+)
 from .state import SERVER_STATES, ServerPlayerState
 
 
@@ -28,6 +39,8 @@ MC_PLAYTIME_PATTERN = re.compile(
     r"/(?:本次|今日|本周|本月|总)MC时长|/MC时长(?:\s+.+)?",
     flags=re.IGNORECASE,
 )
+MC_ADMIN_PREFIX = "/MC指令"
+MC_COMMAND_RESULT_MAX_LENGTH = 1500
 
 
 def servers_for_group(group_id: int) -> list[str]:
@@ -57,10 +70,37 @@ def is_mc_playtime_command(text: str) -> bool:
     return MC_PLAYTIME_PATTERN.fullmatch(text.strip()) is not None
 
 
+def is_mc_admin_command(text: str) -> bool:
+    """判断文本是否为边界完整的 MC 管理员命令。"""
+
+    stripped = text.strip()
+    if (
+        stripped[: len(MC_ADMIN_PREFIX)].casefold()
+        != MC_ADMIN_PREFIX.casefold()
+    ):
+        return False
+    suffix = stripped[len(MC_ADMIN_PREFIX) :]
+    return not suffix or suffix[0].isspace()
+
+
+def extract_mc_admin_command(text: str) -> str | None:
+    """提取 `/MC指令` 后的原始命令内容。"""
+
+    stripped = text.strip()
+    if not is_mc_admin_command(stripped):
+        return None
+    command = stripped[len(MC_ADMIN_PREFIX) :].lstrip()
+    return command if command.strip() else None
+
+
 def is_minecraft_plugin_command(text: str) -> bool:
     """判断文本是否会触发本插件已有命令。"""
 
-    return is_mc_status_command(text) or is_mc_playtime_command(text)
+    return (
+        is_mc_status_command(text)
+        or is_mc_playtime_command(text)
+        or is_mc_admin_command(text)
+    )
 
 
 def mc_status_rule(event: GroupMessageEvent) -> bool:
@@ -91,6 +131,58 @@ mc_playtime_matcher = on_message(
 )
 
 
+def mc_admin_rule(event: GroupMessageEvent) -> bool:
+    """只在目标群识别 MC 管理员命令。"""
+
+    group_id = getattr(event, "group_id", None)
+    return (
+        isinstance(group_id, int)
+        and group_has_target_config(group_id)
+        and is_mc_admin_command(event.get_plaintext())
+    )
+
+
+mc_admin_matcher = on_message(
+    rule=mc_admin_rule,
+    permission=SUPERUSER,
+    priority=1,
+    block=True,
+)
+
+
+def _take_text_chunk(text: str, limit: int) -> tuple[str, str]:
+    """优先按换行边界截取一段文本，并保留全部原始字符。"""
+
+    if len(text) <= limit:
+        return text, ""
+    split_at = text.rfind("\n", 0, limit + 1)
+    if split_at <= 0:
+        split_at = limit
+    else:
+        split_at += 1
+    return text[:split_at], text[split_at:]
+
+
+def split_mc_command_result(
+    command: str,
+    result: str,
+    *,
+    max_length: int = MC_COMMAND_RESULT_MAX_LENGTH,
+) -> list[str]:
+    """将非空管理员命令结果拆成保持顺序的 QQ 消息。"""
+
+    if not result.strip():
+        return []
+
+    header = f"✅ MC 指令执行完成\n指令：{command}\n结果：\n"
+    remaining = header + result
+    messages: list[str] = []
+    while remaining:
+        current, remaining = _take_text_chunk(remaining, max_length)
+        messages.append(current)
+    return messages
+
+
 def qq_relay_rule(event: GroupMessageEvent) -> bool:
     """只接收目标群中不会触发本插件命令的消息。"""
 
@@ -108,6 +200,42 @@ qq_relay_matcher = on_message(
     priority=10,
     block=False,
 )
+
+
+@mc_admin_matcher.handle()
+async def handle_mc_admin(bot: Bot, event: GroupMessageEvent) -> None:
+    """执行超级用户提交的 Minecraft 管理员命令并返回非空结果。"""
+
+    command = extract_mc_admin_command(event.get_plaintext())
+    if command is None:
+        await mc_admin_matcher.finish("用法：/MC指令 <Minecraft 服务端命令>")
+        return
+
+    logger.info(
+        f"QQ 超级用户 {event.user_id} 在群 {event.group_id} 执行 Minecraft 指令: "
+        f"{command}"
+    )
+    try:
+        result = await execute_admin_command(command)
+    except RconAuthenticationError:
+        await mc_admin_matcher.finish("❌ MC 指令执行失败：RCON 鉴权失败。")
+        return
+    except RconCommandResultUnknownError:
+        await mc_admin_matcher.finish(
+            "⚠️ MC 指令执行结果未知，命令可能已经生效，请确认后再重试。"
+        )
+        return
+    except RconProtocolError:
+        logger.exception("Minecraft 管理员命令收到异常 RCON 响应")
+        await mc_admin_matcher.finish("❌ MC 指令执行失败：RCON 协议异常。")
+        return
+    except RconError:
+        logger.exception("Minecraft 管理员命令执行失败")
+        await mc_admin_matcher.finish("❌ MC 指令执行失败：无法连接 RCON 服务。")
+        return
+
+    for message in split_mc_command_result(command, result):
+        await bot.send(event, message)
 
 
 @qq_relay_matcher.handle()
@@ -160,18 +288,26 @@ def _playtime_message_from_stats(
     """将已经读取的时长统计格式化为文字，避免图片和文字重复查询数据库。"""
 
     if period is not None:
-        return f"{player_name}：{format_duration(float(stats[period]))}"
-    return "\n".join(
-        (
-            f"🎮 {player_name}",
-            f"本次在线时长：{format_duration(float(stats['current']))}"
-            + ("（在线中）" if stats["online"] else ""),
-            f"今日总时长：{format_duration(float(stats['today']))}",
-            f"本周总时长：{format_duration(float(stats['week']))}",
-            f"本月总时长：{format_duration(float(stats['month']))}",
-            f"总时长：{format_duration(float(stats['total']))}",
-        )
+        seconds = float(stats[period])
+        if seconds <= 0:
+            return ""
+        return f"{player_name}：{format_duration(seconds)}"
+
+    metric_definitions = (
+        ("current", "本次在线时长"),
+        ("today", "今日总时长"),
+        ("week", "本周总时长"),
+        ("month", "本月总时长"),
+        ("total", "总时长"),
     )
+    lines = [f"🎮 {player_name}"]
+    for key, label in metric_definitions:
+        seconds = float(stats[key])
+        if seconds <= 0:
+            continue
+        suffix = "（在线中）" if key == "current" and stats["online"] else ""
+        lines.append(f"{label}：{format_duration(seconds)}{suffix}")
+    return "\n".join(lines) if len(lines) > 1 else ""
 
 
 def build_playtime_result(
@@ -232,20 +368,32 @@ def build_playtime_result(
         try:
             if selected_player:
                 stats = stats_by_player[selected_player]
+                player_message = _playtime_message_from_stats(
+                    selected_player,
+                    stats,
+                    period=None,
+                )
+                card_player = build_playtime_card_player(
+                    selected_player,
+                    stats,
+                    period=None,
+                )
+                if not player_message or not card_player.metrics:
+                    sections.append(f"[{server_name}]\n暂无非零时长统计数据")
+                    card_sections.append(
+                        PlaytimeCardSection(
+                            server_name,
+                            message="暂无非零时长统计数据",
+                        )
+                    )
+                    continue
                 sections.append(
-                    f"[{server_name}]\n"
-                    f"{_playtime_message_from_stats(selected_player, stats, period=None)}"
+                    f"[{server_name}]\n{player_message}"
                 )
                 card_sections.append(
                     PlaytimeCardSection(
                         server_name,
-                        players=(
-                            build_playtime_card_player(
-                                selected_player,
-                                stats,
-                                period=None,
-                            ),
-                        ),
+                        players=(card_player,),
                     )
                 )
                 continue
@@ -258,20 +406,31 @@ def build_playtime_result(
                 stats = stats_by_player[current_player]
                 if period == "current" and not stats["online"]:
                     continue
-                lines.append(
-                    _playtime_message_from_stats(current_player, stats, period=period)
+                player_message = _playtime_message_from_stats(
+                    current_player,
+                    stats,
+                    period=period,
                 )
-                card_players.append(
-                    build_playtime_card_player(
-                        current_player,
-                        stats,
-                        period=period,
-                    )
+                card_player = build_playtime_card_player(
+                    current_player,
+                    stats,
+                    period=period,
                 )
-            if period == "current" and not card_players:
-                sections.append(f"{heading}\n当前没有在线玩家")
+                if not player_message or not card_player.metrics:
+                    continue
+                lines.append(player_message)
+                card_players.append(card_player)
+            if not card_players:
+                has_online_player = any(
+                    bool(stats_by_player[name]["online"])
+                    for name in players
+                )
+                empty_message = "暂无非零时长统计数据"
+                if period == "current" and not has_online_player:
+                    empty_message = "当前没有在线玩家"
+                sections.append(f"{heading}\n{empty_message}")
                 card_sections.append(
-                    PlaytimeCardSection(server_name, message="当前没有在线玩家")
+                    PlaytimeCardSection(server_name, message=empty_message)
                 )
                 continue
             sections.append("\n".join(lines))

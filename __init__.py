@@ -40,6 +40,7 @@ from .messages import broadcast_to_group, group_message_worker
 from .monitor import (
     broadcast_chat_to_minecraft,
     close_rcon_client,
+    execute_admin_command,
     execute_list_command,
     poll_all_servers_once,
     poll_server_state,
@@ -47,7 +48,13 @@ from .monitor import (
     start_minecraft_monitor,
     stop_minecraft_background_tasks,
 )
-from .rcon import RconAuthenticationError, RconClient, RconError, RconProtocolError
+from .rcon import (
+    RconAuthenticationError,
+    RconClient,
+    RconCommandResultUnknownError,
+    RconError,
+    RconProtocolError,
+)
 from .state import ServerPlayerState
 
 
@@ -57,6 +64,7 @@ __plugin_meta__ = PluginMetadata(
     usage=(
         "配置 Minecraft RCON 和唯一目标群后自动推送玩家加入、退出通知；"
         "发送 /MC状态 查询在线玩家，发送 /MC时长 查询游玩时长；"
+        "超级用户可发送 /MC指令 <命令> 执行服务端管理员命令；"
         "目标群普通消息会转发到 Minecraft。"
     ),
 )
@@ -71,9 +79,11 @@ GROUP_MESSAGE_RECENT = _state.GROUP_MESSAGE_RECENT
 
 mc_status_matcher = _handlers.mc_status_matcher
 mc_playtime_matcher = _handlers.mc_playtime_matcher
+mc_admin_matcher = _handlers.mc_admin_matcher
 qq_relay_matcher = _handlers.qq_relay_matcher
 handle_mc_status = _handlers.handle_mc_status
 handle_mc_playtime = _handlers.handle_mc_playtime
+handle_mc_admin = _handlers.handle_mc_admin
 handle_qq_relay = _handlers.handle_qq_relay
 
 
@@ -96,6 +106,7 @@ __all__ = [
     "SERVER_STATES",
     "RconAuthenticationError",
     "RconClient",
+    "RconCommandResultUnknownError",
     "RconConfig",
     "RconError",
     "RconProtocolError",
@@ -104,6 +115,7 @@ __all__ = [
     "broadcast_to_group",
     "build_playtime_result",
     "close_rcon_client",
+    "execute_admin_command",
     "execute_list_command",
     "format_duration",
     "format_poll_change_card",
@@ -113,10 +125,12 @@ __all__ = [
     "get_qq_chat_prefix",
     "group_message_worker",
     "handle_mc_playtime",
+    "handle_mc_admin",
     "handle_mc_status",
     "handle_qq_relay",
     "load_rcon_config",
     "mc_playtime_matcher",
+    "mc_admin_matcher",
     "mc_status_matcher",
     "qq_relay_matcher",
     "monitor_enabled",
