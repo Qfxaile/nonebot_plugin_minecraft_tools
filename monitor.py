@@ -18,7 +18,7 @@ from .log import logger
 from .messages import broadcast_to_group
 from .playtime import (
     close_all_sessions,
-    get_current_session_duration,
+    get_current_session_durations,
     recover_stale_sessions,
     sync_online_players,
 )
@@ -222,19 +222,16 @@ async def _poll_server_state(
                     f"Minecraft 玩家 {player_name} 已离开服务器，当前在线 {count} 人"
                 )
 
-            for player_name in left_players:
+            if left_players:
                 try:
-                    duration = await asyncio.to_thread(
-                        get_current_session_duration,
+                    left_player_durations = await asyncio.to_thread(
+                        get_current_session_durations,
                         SERVER_NAME,
-                        player_name,
+                        left_players,
                         at_last_seen=previous.initialized and not previous.available,
                     )
                 except Exception:
-                    logger.exception(f"读取玩家 {player_name} 游玩时长失败")
-                    continue
-                if duration is not None:
-                    left_player_durations[player_name] = duration
+                    logger.exception("批量读取离线玩家游玩时长失败")
 
             try:
                 sync_kwargs = {"names_complete": True}

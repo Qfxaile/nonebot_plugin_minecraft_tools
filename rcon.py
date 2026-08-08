@@ -18,6 +18,7 @@ AUTH_REQUEST_ID = 1
 COMMAND_REQUEST_ID = 2
 MIN_PACKET_LENGTH = 10
 MAX_PACKET_LENGTH = 4 * 1024 * 1024
+MAX_COMMAND_RESPONSE_BYTES = 1024 * 1024
 
 OpenConnection = Callable[
     [str, int],
@@ -289,6 +290,7 @@ class RconClient:
         """合并同一命令在边界标记之前的全部响应包。"""
 
         response_parts: list[str] = []
+        response_size = 0
         response_id, response_type, response = first_response
         while True:
             if response_id == marker_id:
@@ -301,5 +303,8 @@ class RconClient:
                 raise RconProtocolError("RCON 命令响应编号不匹配")
             if response_type != SERVERDATA_RESPONSE_VALUE:
                 raise RconProtocolError("RCON 命令响应类型不匹配")
+            response_size += len(response.encode("utf-8"))
+            if response_size > MAX_COMMAND_RESPONSE_BYTES:
+                raise RconProtocolError("RCON 命令响应超过大小限制")
             response_parts.append(response)
             response_id, response_type, response = await read_packet(reader)

@@ -19,8 +19,9 @@ from .monitor import (
     execute_admin_command,
     query_server_state,
 )
-from .playtime import get_playtime, get_playtimes
+from .playtime import get_players, get_playtime, get_playtimes
 from .playtime_cards import (
+    MAX_PLAYTIME_CARD_PLAYERS,
     PlaytimeCardSection,
     build_playtime_card_player,
     render_playtime_card,
@@ -310,6 +311,34 @@ def _playtime_message_from_stats(
     return "\n".join(lines) if len(lines) > 1 else ""
 
 
+def _select_ranked_players(
+    stats_by_player: dict[str, dict[str, Any]],
+    players: set[str],
+    *,
+    period: str | None,
+    limit: int,
+) -> tuple[list[str], bool]:
+    """超过展示上限时按目标周期选择时长最高的玩家。"""
+
+    candidates = [name for name in players if name in stats_by_player]
+    if period == "current":
+        candidates = [
+            name for name in candidates if bool(stats_by_player[name]["online"])
+        ]
+    if len(candidates) <= limit:
+        return sorted(candidates, key=str.casefold), False
+
+    metric = period or "total"
+    ranked = sorted(
+        candidates,
+        key=lambda name: (
+            -float(stats_by_player[name][metric]),
+            name.casefold(),
+        ),
+    )
+    return ranked[:limit], True
+
+
 def build_playtime_result(
     server_names: list[str],
     *,
@@ -329,8 +358,35 @@ def build_playtime_result(
     card_sections: list[PlaytimeCardSection] = []
     for server_name in server_names:
         state_players = SERVER_STATES.get(server_name, ServerPlayerState()).players
+        selected_player = None
         try:
-            stats_by_player = get_playtimes(server_name, state_players)
+            if player_name:
+                known_players = get_players(server_name) | state_players
+                selected_player = next(
+                    (
+                        known_player
+                        for known_player in known_players
+                        if known_player.casefold() == player_name.casefold()
+                    ),
+                    None,
+                )
+                if selected_player is None:
+                    sections.append(f"[{server_name}]\n未找到玩家：{player_name}")
+                    card_sections.append(
+                        PlaytimeCardSection(
+                            server_name,
+                            message=f"未找到玩家：{player_name}",
+                        )
+                    )
+                    continue
+                stats_by_player = get_playtimes(server_name, (selected_player,))
+            else:
+                stats_by_player = get_playtimes(server_name)
+                missing_state_players = state_players - set(stats_by_player)
+                if missing_state_players:
+                    stats_by_player.update(
+                        get_playtimes(server_name, missing_state_players)
+                    )
             players = set(stats_by_player)
         except Exception:
             logger.exception(f"读取服务器 {server_name} 游玩时长失败")
@@ -339,26 +395,6 @@ def build_playtime_result(
                 PlaytimeCardSection(server_name, message="游玩时长数据读取失败")
             )
             continue
-        players.update(state_players)
-        selected_player = None
-        if player_name:
-            selected_player = next(
-                (
-                    known_player
-                    for known_player in players
-                    if known_player.casefold() == player_name.casefold()
-                ),
-                None,
-            )
-            if selected_player is None:
-                sections.append(f"[{server_name}]\n未找到玩家：{player_name}")
-                card_sections.append(
-                    PlaytimeCardSection(
-                        server_name,
-                        message=f"未找到玩家：{player_name}",
-                    )
-                )
-                continue
         if not players:
             sections.append(f"[{server_name}]\n暂无玩家统计数据")
             card_sections.append(
@@ -397,12 +433,25 @@ def build_playtime_result(
                     )
                 )
                 continue
+            display_players, truncated = _select_ranked_players(
+                stats_by_player,
+                players,
+                period=period,
+                limit=MAX_PLAYTIME_CARD_PLAYERS,
+            )
+            display_server_name = server_name
             heading = f"[{server_name}]"
             if period_title:
                 heading = f"{heading} {period_title}"
+            if truncated:
+                truncation_note = (
+                    f"仅展示前 {MAX_PLAYTIME_CARD_PLAYERS} 名"
+                )
+                heading = f"{heading}（{truncation_note}）"
+                display_server_name = f"{server_name}（{truncation_note}）"
             lines = [heading]
             card_players = []
-            for current_player in sorted(players, key=str.casefold):
+            for current_player in display_players:
                 stats = stats_by_player[current_player]
                 if period == "current" and not stats["online"]:
                     continue
@@ -430,12 +479,18 @@ def build_playtime_result(
                     empty_message = "当前没有在线玩家"
                 sections.append(f"{heading}\n{empty_message}")
                 card_sections.append(
-                    PlaytimeCardSection(server_name, message=empty_message)
+                    PlaytimeCardSection(
+                        display_server_name,
+                        message=empty_message,
+                    )
                 )
                 continue
             sections.append("\n".join(lines))
             card_sections.append(
-                PlaytimeCardSection(server_name, players=tuple(card_players))
+                PlaytimeCardSection(
+                    display_server_name,
+                    players=tuple(card_players),
+                )
             )
         except Exception:
             logger.exception(f"计算服务器 {server_name} 游玩时长失败")

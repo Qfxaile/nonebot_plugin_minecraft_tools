@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -21,7 +22,9 @@ TEMPLATE_DIR = Path(__file__).parent / "templates" / "playtime"
 BACKGROUND_DIR = TEMPLATE_DIR / "backgrounds"
 TEMPLATE_NAME = "playtime_card.html"
 CARD_VIEWPORT_WIDTH = 720
+MAX_PLAYTIME_CARD_PLAYERS = 10
 BACKGROUND_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
+PLAYTIME_RENDER_SEMAPHORE = asyncio.Semaphore(1)
 PERIOD_LABELS = {
     "current": ("本次在线时长", "cyan"),
     "today": ("今日总时长", "cyan"),
@@ -172,27 +175,34 @@ async def render_playtime_card(
 ) -> bytes | None:
     """将时长统计渲染为压缩 JPEG；失败时返回 None，由调用方发送文字。"""
 
+    if PLAYTIME_RENDER_SEMAPHORE.locked():
+        logger.debug("Minecraft 游玩时长图片渲染繁忙，将回退到文字消息")
+        return None
+
     try:
-        background_images = _background_images()
-        background_image = (
-            random.choice(background_images).as_uri() if background_images else None
-        )
-        rendered = await render_template(
-            str(TEMPLATE_DIR),
-            TEMPLATE_NAME,
-            {
-                "title": title,
-                "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
-                "background_image": background_image,
-                "sections": [_section(section) for section in sections],
-            },
-            width=CARD_VIEWPORT_WIDTH,
-            height=None,
-            device_pixel_ratio=1.5,
-            image_format="jpeg",
-            quality=80,
-            timeout_seconds=30,
-        )
+        async with PLAYTIME_RENDER_SEMAPHORE:
+            background_images = _background_images()
+            background_image = (
+                random.choice(background_images).as_uri()
+                if background_images
+                else None
+            )
+            rendered = await render_template(
+                str(TEMPLATE_DIR),
+                TEMPLATE_NAME,
+                {
+                    "title": title,
+                    "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                    "background_image": background_image,
+                    "sections": [_section(section) for section in sections],
+                },
+                width=CARD_VIEWPORT_WIDTH,
+                height=None,
+                device_pixel_ratio=1.5,
+                image_format="jpeg",
+                quality=80,
+                timeout_seconds=30,
+            )
         return rendered.data
     except Exception:
         logger.exception("渲染 Minecraft 游玩时长图片失败，将回退到文字消息")
@@ -203,6 +213,7 @@ __all__ = [
     "PlaytimeCardMetric",
     "PlaytimeCardPlayer",
     "PlaytimeCardSection",
+    "MAX_PLAYTIME_CARD_PLAYERS",
     "_rank_groups",
     "build_playtime_card_player",
     "render_playtime_card",
