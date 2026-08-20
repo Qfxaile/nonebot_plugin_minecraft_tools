@@ -32,6 +32,13 @@ PERIOD_LABELS = {
     "month": ("本月总时长", "purple"),
     "total": ("总时长", "gold"),
 }
+FULL_STATISTICS_METRIC_ORDER = (
+    "本次在线",
+    "今日",
+    "本周",
+    "本月",
+    "总时长",
+)
 
 
 @dataclass(frozen=True)
@@ -116,6 +123,12 @@ def _rank_groups(players: tuple[PlaytimeCardPlayer, ...]) -> list[dict[str, Any]
             if metric.label not in known_labels:
                 known_labels.add(metric.label)
                 group_definitions.append(metric)
+    metric_order = {
+        label: index for index, label in enumerate(FULL_STATISTICS_METRIC_ORDER)
+    }
+    group_definitions.sort(
+        key=lambda metric: metric_order.get(metric.label, len(metric_order))
+    )
 
     groups: list[dict[str, Any]] = []
     show_rank = len(players) > 1
