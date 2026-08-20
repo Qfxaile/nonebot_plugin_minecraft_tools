@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .config import PLUGIN_DIR
+from .player_names import normalize_minecraft_player_name
 
 
 PLAYTIME_DB_PATH = PLUGIN_DIR.parents[2] / "data" / "minecraft_tools" / "playtime.db"
@@ -131,18 +132,25 @@ def start_session(
     """记录玩家上线；重复事件不会创建重复会话。"""
 
     timestamp = datetime.now().timestamp() if now is None else float(now)
+    normalized_name = normalize_minecraft_player_name(player_name)
+    if normalized_name is None:
+        normalized_name = str(player_name).strip()
     with _database(db_path) as connection:
-        active = connection.execute(
-            "SELECT 1 FROM playtime_sessions "
-            "WHERE server_name = ? AND player_name = ? AND ended_at IS NULL LIMIT 1",
-            (server_name, player_name),
-        ).fetchone()
-        if active is None:
+        active_rows = connection.execute(
+            "SELECT player_name FROM playtime_sessions "
+            "WHERE server_name = ? AND ended_at IS NULL",
+            (server_name,),
+        ).fetchall()
+        if not any(
+            (normalize_minecraft_player_name(stored_name) or str(stored_name).strip())
+            == normalized_name
+            for (stored_name,) in active_rows
+        ):
             connection.execute(
                 "INSERT INTO playtime_sessions "
                 "(server_name, player_name, started_at, last_seen_at) "
                 "VALUES (?, ?, ?, ?)",
-                (server_name, player_name, timestamp, timestamp),
+                (server_name, normalized_name, timestamp, timestamp),
             )
 
 
@@ -156,21 +164,30 @@ def end_session(
     """结束玩家当前会话；没有活动会话时保持幂等。"""
 
     timestamp = datetime.now().timestamp() if now is None else float(now)
+    normalized_name = normalize_minecraft_player_name(player_name)
+    if normalized_name is None:
+        normalized_name = str(player_name).strip()
     with _database(db_path) as connection:
-        row = connection.execute(
-            "SELECT started_at FROM playtime_sessions "
-            "WHERE server_name = ? AND player_name = ? AND ended_at IS NULL "
-            "ORDER BY started_at DESC LIMIT 1",
-            (server_name, player_name),
-        ).fetchone()
-        if row is None:
+        active_rows = connection.execute(
+            "SELECT player_name, started_at FROM playtime_sessions "
+            "WHERE server_name = ? AND ended_at IS NULL",
+            (server_name,),
+        ).fetchall()
+        matching_rows = [
+            (str(stored_name), float(started_at))
+            for stored_name, started_at in active_rows
+            if (normalize_minecraft_player_name(stored_name) or str(stored_name).strip())
+            == normalized_name
+        ]
+        if not matching_rows:
             return None
-        connection.execute(
-            "UPDATE playtime_sessions SET ended_at = ?, last_seen_at = ? "
-            "WHERE server_name = ? AND player_name = ? AND ended_at IS NULL",
-            (timestamp, timestamp, server_name, player_name),
-        )
-        return max(0.0, timestamp - float(row[0]))
+        for stored_name, _ in matching_rows:
+            connection.execute(
+                "UPDATE playtime_sessions SET ended_at = ?, last_seen_at = ? "
+                "WHERE server_name = ? AND player_name = ? AND ended_at IS NULL",
+                (timestamp, timestamp, server_name, stored_name),
+            )
+        return max(0.0, timestamp - min(started_at for _, started_at in matching_rows))
 
 
 def get_current_session_duration(
@@ -184,17 +201,26 @@ def get_current_session_duration(
     """返回玩家当前未结束会话的时长；离线或无记录时返回 None。"""
 
     timestamp = datetime.now().timestamp() if now is None else float(now)
-    with _database(db_path) as connection:
-        row = connection.execute(
-            "SELECT started_at, last_seen_at FROM playtime_sessions "
-            "WHERE server_name = ? AND player_name = ? AND ended_at IS NULL "
-            "ORDER BY started_at DESC LIMIT 1",
-            (server_name, player_name),
-        ).fetchone()
-    if row is None:
+    normalized_name = normalize_minecraft_player_name(player_name)
+    if normalized_name is None:
         return None
-    effective_end = float(row[1]) if at_last_seen else timestamp
-    return max(0.0, effective_end - float(row[0]))
+    with _database(db_path) as connection:
+        rows = connection.execute(
+            "SELECT player_name, started_at, last_seen_at "
+            "FROM playtime_sessions "
+            "WHERE server_name = ? AND ended_at IS NULL",
+            (server_name,),
+        ).fetchall()
+    durations = [
+        max(
+            0.0,
+            (float(last_seen_at) if at_last_seen else timestamp)
+            - float(started_at),
+        )
+        for stored_name, started_at, last_seen_at in rows
+        if normalize_minecraft_player_name(stored_name) == normalized_name
+    ]
+    return max(durations, default=None)
 
 
 def get_current_session_durations(
@@ -210,28 +236,33 @@ def get_current_session_durations(
         {
             normalized_name
             for player_name in player_names
-            if (normalized_name := str(player_name).strip())
+            if (normalized_name := normalize_minecraft_player_name(player_name))
         },
         key=str.casefold,
     )
     if not normalized_names:
         return {}
 
-    placeholders = ", ".join("?" for _ in normalized_names)
     with _database(db_path) as connection:
         rows = connection.execute(
             "SELECT player_name, started_at, last_seen_at "
             "FROM playtime_sessions "
-            "WHERE server_name = ? AND ended_at IS NULL "
-            f"AND player_name IN ({placeholders})",
-            (server_name, *normalized_names),
+            "WHERE server_name = ? AND ended_at IS NULL",
+            (server_name,),
         ).fetchall()
 
     timestamp = datetime.now().timestamp()
     durations: dict[str, float] = {}
     for player_name, started_at, last_seen_at in rows:
+        normalized_name = normalize_minecraft_player_name(player_name)
+        if normalized_name not in normalized_names:
+            continue
         effective_end = float(last_seen_at) if at_last_seen else timestamp
-        durations[str(player_name)] = max(0.0, effective_end - float(started_at))
+        duration = max(0.0, effective_end - float(started_at))
+        durations[normalized_name] = max(
+            durations.get(normalized_name, 0.0),
+            duration,
+        )
     return durations
 
 
@@ -249,8 +280,8 @@ def sync_online_players(
     timestamp = datetime.now().timestamp() if now is None else float(now)
     current_players: set[str] = set()
     for player in players:
-        player_name = str(player).strip()
-        if player_name:
+        player_name = normalize_minecraft_player_name(player)
+        if player_name is not None:
             current_players.add(player_name)
     with _database(db_path) as connection:
         active_rows = connection.execute(
@@ -258,14 +289,21 @@ def sync_online_players(
             "WHERE server_name = ? AND ended_at IS NULL",
             (server_name,),
         ).fetchall()
-        active_last_seen = {str(row[0]): float(row[1]) for row in active_rows}
-        active_players = set(active_last_seen)
+        active_by_normalized_name: dict[str, list[tuple[str, float]]] = {}
+        for stored_name, last_seen_at in active_rows:
+            normalized_name = normalize_minecraft_player_name(stored_name)
+            if normalized_name is not None:
+                active_by_normalized_name.setdefault(normalized_name, []).append(
+                    (str(stored_name), float(last_seen_at))
+                )
+        active_players = set(active_by_normalized_name)
         for player_name in current_players & active_players:
-            connection.execute(
-                "UPDATE playtime_sessions SET last_seen_at = ? "
-                "WHERE server_name = ? AND player_name = ? AND ended_at IS NULL",
-                (timestamp, server_name, player_name),
-            )
+            for stored_name, _ in active_by_normalized_name[player_name]:
+                connection.execute(
+                    "UPDATE playtime_sessions SET last_seen_at = ? "
+                    "WHERE server_name = ? AND player_name = ? AND ended_at IS NULL",
+                    (timestamp, server_name, stored_name),
+                )
         for player_name in current_players - active_players:
             connection.execute(
                 "INSERT INTO playtime_sessions "
@@ -275,16 +313,20 @@ def sync_online_players(
             )
         if names_complete:
             for player_name in active_players - current_players:
-                ended_at = (
-                    min(timestamp, active_last_seen[player_name])
-                    if end_missing_at_last_seen
-                    else timestamp
-                )
-                connection.execute(
-                    "UPDATE playtime_sessions SET ended_at = ?, last_seen_at = ? "
-                    "WHERE server_name = ? AND player_name = ? AND ended_at IS NULL",
-                    (ended_at, ended_at, server_name, player_name),
-                )
+                for (
+                    stored_name,
+                    last_seen_at,
+                ) in active_by_normalized_name[player_name]:
+                    ended_at = (
+                        min(timestamp, last_seen_at)
+                        if end_missing_at_last_seen
+                        else timestamp
+                    )
+                    connection.execute(
+                        "UPDATE playtime_sessions SET ended_at = ?, last_seen_at = ? "
+                        "WHERE server_name = ? AND player_name = ? AND ended_at IS NULL",
+                        (ended_at, ended_at, server_name, stored_name),
+                    )
 
 
 def recover_stale_sessions(
@@ -338,7 +380,12 @@ def get_players(
             "WHERE server_name = ?",
             (server_name,),
         ).fetchall()
-    return {row[0] for row in rows}
+    return {
+        normalized_name
+        for (player_name,) in rows
+        if (normalized_name := normalize_minecraft_player_name(player_name))
+        is not None
+    }
 
 
 def _empty_playtime_stats() -> dict[str, float | bool]:
@@ -370,7 +417,7 @@ def get_playtimes(
             {
                 normalized_name
                 for player_name in players
-                if (normalized_name := str(player_name).strip())
+                if (normalized_name := normalize_minecraft_player_name(player_name))
             },
             key=str.casefold,
         )
@@ -379,12 +426,7 @@ def get_playtimes(
         for normalized_name in normalized_names:
             stats_by_player[normalized_name] = _empty_playtime_stats()
 
-    player_filter = ""
     query_parameters: list[object] = [timestamp, timestamp, server_name]
-    if normalized_names is not None:
-        placeholders = ", ".join("?" for _ in normalized_names)
-        player_filter = f" AND player_name IN ({placeholders})"
-        query_parameters.extend(normalized_names)
     query_parameters.extend(
         (
             timestamp,
@@ -401,7 +443,6 @@ def get_playtimes(
             "CASE WHEN ended_at IS NULL THEN ? ELSE MIN(ended_at, ?) END "
             "AS effective_end "
             "FROM playtime_sessions WHERE server_name = ?"
-            f"{player_filter}"
             ") "
             "SELECT player_name, "
             "SUM(MAX(0.0, effective_end - started_at)), "
@@ -424,14 +465,24 @@ def get_playtimes(
         month,
         online,
     ) in rows:
-        stats_by_player[str(player_name)] = {
-            "today": float(today or 0.0),
-            "week": float(week or 0.0),
-            "month": float(month or 0.0),
-            "total": float(total or 0.0),
-            "current": float(current or 0.0),
-            "online": bool(online),
-        }
+        normalized_name = normalize_minecraft_player_name(player_name)
+        if normalized_name is None or (
+            normalized_names is not None and normalized_name not in normalized_names
+        ):
+            continue
+        stats = stats_by_player.setdefault(
+            normalized_name,
+            _empty_playtime_stats(),
+        )
+        for key, value in (
+            ("today", today),
+            ("week", week),
+            ("month", month),
+            ("total", total),
+            ("current", current),
+        ):
+            stats[key] = float(stats[key]) + float(value or 0.0)
+        stats["online"] = bool(stats["online"]) or bool(online)
     return stats_by_player
 
 
@@ -454,7 +505,9 @@ def get_playtime(
 ) -> dict[str, float | bool]:
     """计算指定玩家当前会话、今日/本周/本月及历史总时长（秒）。"""
 
-    normalized_name = str(player_name).strip()
+    normalized_name = normalize_minecraft_player_name(player_name)
+    if normalized_name is None:
+        return _empty_playtime_stats()
     stats = get_playtimes(
         server_name,
         (normalized_name,),

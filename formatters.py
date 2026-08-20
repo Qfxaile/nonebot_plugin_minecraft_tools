@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 
 from .state import ServerPlayerState
+from .player_names import normalize_minecraft_player_name
 
 
 PLAYER_COUNT_PATTERNS = (
@@ -52,9 +53,9 @@ def parse_list_response(response: str) -> tuple[int | None, set[str], bool]:
             break
 
     players = {
-        name.strip()
+        player_name
         for name in re.split(r"[,，]", names_text)
-        if name.strip()
+        if (player_name := normalize_minecraft_player_name(name)) is not None
     }
     if online_count == 0:
         return 0, set(), True
