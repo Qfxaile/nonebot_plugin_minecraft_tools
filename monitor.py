@@ -18,9 +18,18 @@ from .log import logger
 from .messages import broadcast_to_group
 from .playtime import (
     close_all_sessions,
+    get_configured_policy_settings,
     get_current_session_durations,
+    get_minecraft_account_owners,
+    get_policy_operator_user_ids,
     recover_stale_sessions,
     sync_online_players,
+)
+from .policy import (
+    PolicySyncResult,
+    build_deop_commands,
+    build_policy_commands,
+    synchronize_policy,
 )
 from .rcon import RconAuthenticationError, RconClient
 from .state import POLL_STATES, SERVER_STATES, ServerPlayerState, copy_server_state
@@ -95,6 +104,83 @@ async def execute_admin_command(command: str) -> str:
 
     client = await _get_rcon_client()
     return await client.execute_command(command)
+
+
+async def _reconcile_server_policy(
+    *,
+    players: set[str] | None = None,
+    previous_players: set[str] | None = None,
+    force_all_players: bool = True,
+    force_rules: bool = True,
+) -> PolicySyncResult:
+    """在已持有轮询锁时协调当前服务器策略。"""
+
+    state = SERVER_STATES.setdefault(SERVER_NAME, ServerPlayerState())
+    if not state.available:
+        return PolicySyncResult(0, 0, 0)
+
+    current_players = set(state.players if players is None else players)
+    prior_players = set() if previous_players is None else set(previous_players)
+    operator_user_ids = await asyncio.to_thread(get_policy_operator_user_ids)
+    settings = await asyncio.to_thread(get_configured_policy_settings)
+    account_owners = await asyncio.to_thread(
+        get_minecraft_account_owners,
+        current_players,
+    )
+    commands = build_policy_commands(
+        current_players,
+        operator_user_ids,
+        account_owners,
+        settings,
+        check_all_players=force_all_players,
+        check_rules=force_rules,
+        previous_players=prior_players,
+    )
+    return await synchronize_policy(
+        commands,
+        execute_command=execute_admin_command,
+    )
+
+
+async def reconcile_server_policy(
+    *,
+    players: set[str] | None = None,
+    force_all_players: bool = True,
+    force_rules: bool = True,
+) -> PolicySyncResult:
+    """在轮询锁内立即协调持久化策略。"""
+
+    async with POLL_LOCK:
+        state = SERVER_STATES.setdefault(SERVER_NAME, ServerPlayerState())
+        return await _reconcile_server_policy(
+            players=players,
+            previous_players=set(state.players),
+            force_all_players=force_all_players,
+            force_rules=force_rules,
+        )
+
+
+async def revoke_server_operator(qq_user_id: int) -> PolicySyncResult:
+    """立即撤销指定 QQ 用户在线绑定账号的 OP。"""
+
+    async with POLL_LOCK:
+        state = SERVER_STATES.setdefault(SERVER_NAME, ServerPlayerState())
+        if not state.available:
+            return PolicySyncResult(0, 0, 0)
+        current_players = set(state.players)
+        account_owners = await asyncio.to_thread(
+            get_minecraft_account_owners,
+            current_players,
+        )
+        commands = build_deop_commands(
+            current_players,
+            qq_user_id,
+            account_owners,
+        )
+        return await synchronize_policy(
+            commands,
+            execute_command=execute_admin_command,
+        )
 
 
 async def close_rcon_client() -> None:
@@ -245,6 +331,22 @@ async def _poll_server_state(
                 )
             except Exception:
                 logger.exception("记录 Minecraft 游玩时长失败")
+
+            try:
+                await _reconcile_server_policy(
+                    players=players,
+                    previous_players=(
+                        previous.players if previous.initialized else set()
+                    ),
+                    force_all_players=(
+                        not previous.initialized or not previous.available
+                    ),
+                    force_rules=(
+                        not previous.initialized or not previous.available
+                    ),
+                )
+            except Exception:
+                logger.exception("协调 Minecraft 服务器策略失败")
 
     if not previous.initialized:
         if state.available:

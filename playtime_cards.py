@@ -4,7 +4,6 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-import random
 from typing import Any
 
 from nonebot import require
@@ -15,15 +14,14 @@ require("nonebot_plugin_htmlrender")
 from nonebot_plugin_htmlrender import render_template
 
 from .formatters import format_duration
+from .card_assets import background_images, random_background_uri
 from .log import logger
 
 
 TEMPLATE_DIR = Path(__file__).parent / "templates" / "playtime"
-BACKGROUND_DIR = TEMPLATE_DIR / "backgrounds"
 TEMPLATE_NAME = "playtime_card.html"
 CARD_VIEWPORT_WIDTH = 720
 MAX_PLAYTIME_CARD_PLAYERS = 10
-BACKGROUND_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 PLAYTIME_RENDER_SEMAPHORE = asyncio.Semaphore(1)
 PERIOD_LABELS = {
     "current": ("本次在线时长", "cyan"),
@@ -106,11 +104,7 @@ def build_playtime_card_player(
 def _background_images() -> tuple[Path, ...]:
     """返回模板目录中的可用背景图片。"""
 
-    return tuple(
-        path
-        for path in sorted(BACKGROUND_DIR.iterdir())
-        if path.is_file() and path.suffix.casefold() in BACKGROUND_SUFFIXES
-    )
+    return background_images()
 
 
 def _rank_groups(players: tuple[PlaytimeCardPlayer, ...]) -> list[dict[str, Any]]:
@@ -194,12 +188,7 @@ async def render_playtime_card(
 
     try:
         async with PLAYTIME_RENDER_SEMAPHORE:
-            background_images = _background_images()
-            background_image = (
-                random.choice(background_images).as_uri()
-                if background_images
-                else None
-            )
+            background_image = random_background_uri()
             rendered = await render_template(
                 str(TEMPLATE_DIR),
                 TEMPLATE_NAME,

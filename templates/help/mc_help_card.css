@@ -1,0 +1,187 @@
+:root {
+  color-scheme: light;
+  font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  color: #25324a;
+  background: #c7dcf6;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  width: 720px;
+  margin: 0;
+}
+
+body { min-height: 100vh; }
+
+.scene {
+  position: relative;
+  min-height: 100vh;
+  padding: 16px;
+  overflow: hidden;
+  isolation: isolate;
+  background-color: #bed8f5;
+  background-image:
+    linear-gradient(180deg, rgba(174, 211, 247, .24), rgba(87, 113, 176, .36)),
+    var(--background-image, linear-gradient(155deg, #d8e9fb, #a8c3e6));
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: cover;
+}
+
+.scene::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background:
+    radial-gradient(circle at 8% 4%, rgba(255, 255, 255, .62), transparent 30%),
+    linear-gradient(120deg, rgba(255, 255, 255, .12), transparent 50%);
+}
+
+.shell { width: 100%; }
+
+.glass {
+  border: 1px solid rgba(255, 255, 255, .66);
+  background: linear-gradient(145deg, rgba(248, 251, 255, .72), rgba(235, 242, 253, .46));
+  box-shadow: 0 14px 32px rgba(58, 76, 126, .20), inset 0 1px 0 rgba(255, 255, 255, .78);
+  backdrop-filter: blur(8px) saturate(118%);
+  -webkit-backdrop-filter: blur(8px) saturate(118%);
+}
+
+.topbar {
+  display: flex;
+  min-height: 88px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 17px 20px;
+  border-radius: 18px;
+}
+
+.eyebrow {
+  margin: 0 0 4px;
+  color: #6078a8;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .18em;
+}
+
+h1, h2, p { margin-top: 0; }
+
+h1 {
+  margin-bottom: 3px;
+  color: #273552;
+  font-size: 26px;
+  line-height: 1.15;
+}
+
+.subtitle {
+  margin: 0;
+  color: #71809a;
+  font-size: 12px;
+}
+
+time {
+  flex: 0 0 auto;
+  color: #73819a;
+  font-size: 11px;
+}
+
+.sections {
+  display: grid;
+  gap: 11px;
+  margin-top: 12px;
+}
+
+.section {
+  padding: 11px;
+  border-radius: 17px;
+}
+
+.section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 1px 8px;
+}
+
+.section-heading h2 {
+  margin: 0;
+  padding: 4px 10px;
+  border-radius: 8px;
+  color: #435a88;
+  background: rgba(177, 201, 239, .58);
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.section-heading span {
+  color: #7a88a0;
+  font-size: 10px;
+  text-align: right;
+}
+
+.items {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.item {
+  display: grid;
+  min-width: 0;
+  min-height: 63px;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  padding: 8px 9px;
+  border: 1px solid rgba(255, 255, 255, .82);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, .70);
+  box-shadow: 0 4px 12px rgba(85, 103, 151, .12);
+}
+
+.item-icon {
+  display: grid;
+  width: 23px;
+  height: 23px;
+  place-items: center;
+  border: 1px solid rgba(102, 125, 177, .22);
+  border-radius: 7px;
+  color: #7188b5;
+  background: rgba(207, 222, 248, .76);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.item-copy { min-width: 0; }
+
+code {
+  display: block;
+  overflow-wrap: anywhere;
+  color: #334463;
+  font-family: "Cascadia Mono", "Microsoft YaHei", monospace;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.item-copy span {
+  display: block;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+  color: #8995a9;
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.footer {
+  margin-top: 12px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  color: #71809b;
+  font-size: 10px;
+  text-align: center;
+}

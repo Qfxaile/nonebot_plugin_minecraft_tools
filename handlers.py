@@ -13,13 +13,28 @@ from nonebot.permission import SUPERUSER
 
 from .config import SERVER_NAME, get_group_id, get_qq_chat_prefix
 from .formatters import format_duration, format_status_card
+from .help_cards import build_mc_help_text, render_mc_help_card
 from .log import logger
 from .monitor import (
     broadcast_chat_to_minecraft,
     execute_admin_command,
     query_server_state,
+    reconcile_server_policy,
+    revoke_server_operator,
 )
-from .playtime import get_players, get_playtime, get_playtimes
+from .playtime import (
+    bind_minecraft_account,
+    get_configured_policy_settings,
+    get_minecraft_accounts,
+    get_players,
+    get_playtime,
+    get_playtimes,
+    get_policy_operator_user_ids,
+    get_policy_settings,
+    set_policy_operator,
+    set_policy_setting,
+    unbind_minecraft_account,
+)
 from .playtime_cards import (
     MAX_PLAYTIME_CARD_PLAYERS,
     PlaytimeCardSection,
@@ -42,6 +57,24 @@ MC_PLAYTIME_PATTERN = re.compile(
 )
 MC_ADMIN_PREFIX = "/MC指令"
 MC_COMMAND_RESULT_MAX_LENGTH = 1500
+MC_BINDING_COMMANDS = {
+    "/mc绑定": "bind",
+    "/mc解绑": "unbind",
+    "/mc绑定列表": "list",
+    "/mc代绑": "admin_bind",
+    "/mc代解绑": "admin_unbind",
+}
+MC_POLICY_COMMANDS = {
+    "/mc设置op": "set_op",
+    "/mc取消op": "unset_op",
+    "/mc设置": "set_rule",
+    "/mc配置": "show_config",
+}
+MC_POLICY_RULES = {
+    "死亡不掉落": "keep_inventory",
+    "防爆保护": "mob_griefing",
+}
+MC_HELP_PREFIX = "/MC帮助"
 
 
 def servers_for_group(group_id: int) -> list[str]:
@@ -94,6 +127,110 @@ def extract_mc_admin_command(text: str) -> str | None:
     return command if command.strip() else None
 
 
+def parse_mc_binding_command(
+    text: str,
+) -> tuple[str, int | None, str | None] | None:
+    """解析绑定命令，返回操作、目标 QQ 号和 MC 名称。"""
+
+    parts = text.strip().split()
+    if not parts:
+        return None
+    action = MC_BINDING_COMMANDS.get(parts[0].casefold())
+    if action == "list" and len(parts) == 1:
+        return action, None, None
+    if action in {"bind", "unbind"} and len(parts) == 2:
+        return action, None, parts[1]
+    if action in {"admin_bind", "admin_unbind"} and len(parts) == 3:
+        try:
+            qq_user_id = int(parts[1])
+        except ValueError:
+            return None
+        if qq_user_id > 0:
+            return action, qq_user_id, parts[2]
+    return None
+
+
+def is_mc_binding_command(text: str) -> bool:
+    """判断文本是否为参数完整的 MC 账号绑定命令。"""
+
+    return parse_mc_binding_command(text) is not None
+
+
+def is_mc_binding_command_prefix(text: str) -> bool:
+    """判断文本是否以 MC 账号绑定命令开头，用于阻止聊天转发。"""
+
+    parts = text.strip().split(maxsplit=1)
+    return bool(parts) and parts[0].casefold() in MC_BINDING_COMMANDS
+
+
+def parse_mc_policy_command(text: str) -> tuple[str, str | None] | None:
+    """解析服务器策略命令；OP 目标通过消息中的 at 段提取。"""
+
+    stripped = text.strip()
+    if not stripped:
+        return None
+    parts = stripped.split()
+    action = MC_POLICY_COMMANDS.get(parts[0].casefold())
+    if action in {"set_op", "unset_op", "show_config"}:
+        return (action, None) if len(parts) == 1 else None
+    if action != "set_rule" or len(parts) != 3:
+        return None
+    setting_key = MC_POLICY_RULES.get(parts[1])
+    switch = parts[2]
+    if setting_key is None or switch not in {"开", "关"}:
+        return None
+    return "set_rule", f"{setting_key}={'true' if switch == '开' else 'false'}"
+
+
+def is_mc_policy_command_prefix(text: str) -> bool:
+    """判断文本是否以服务器策略命令开头，用于阻止聊天转发。"""
+
+    parts = text.strip().split(maxsplit=1)
+    return bool(parts) and parts[0].casefold() in MC_POLICY_COMMANDS
+
+
+def is_mc_help_command(text: str) -> bool:
+    """判断文本是否为精确的帮助命令。"""
+
+    return text.strip().casefold() == MC_HELP_PREFIX.casefold()
+
+
+def is_mc_help_command_prefix(text: str) -> bool:
+    """判断文本是否以帮助命令开头，用于阻止聊天转发。"""
+
+    parts = text.strip().split(maxsplit=1)
+    return bool(parts) and parts[0].casefold() == MC_HELP_PREFIX.casefold()
+
+
+def extract_single_at_user_id(event: GroupMessageEvent) -> int | None:
+    """从 OneBot 消息中提取唯一且有效的 at 目标 QQ 号。"""
+
+    message = getattr(event, "message", None)
+    if message is None:
+        return None
+    user_ids: list[int] = []
+    for segment in message:
+        if isinstance(segment, dict):
+            segment_type = segment.get("type")
+            data = segment.get("data")
+        else:
+            segment_type = getattr(segment, "type", None)
+            data = getattr(segment, "data", None)
+        if segment_type != "at":
+            continue
+        if not isinstance(data, dict):
+            return None
+        raw_user_id = data.get("qq")
+        try:
+            user_id = int(raw_user_id)
+        except (TypeError, ValueError):
+            return None
+        if user_id <= 0:
+            return None
+        user_ids.append(user_id)
+    return user_ids[0] if len(user_ids) == 1 else None
+
+
 def is_minecraft_plugin_command(text: str) -> bool:
     """判断文本是否会触发本插件已有命令。"""
 
@@ -101,6 +238,9 @@ def is_minecraft_plugin_command(text: str) -> bool:
         is_mc_status_command(text)
         or is_mc_playtime_command(text)
         or is_mc_admin_command(text)
+        or is_mc_binding_command_prefix(text)
+        or is_mc_policy_command_prefix(text)
+        or is_mc_help_command_prefix(text)
     )
 
 
@@ -143,9 +283,92 @@ def mc_admin_rule(event: GroupMessageEvent) -> bool:
     )
 
 
+def mc_binding_rule(event: GroupMessageEvent) -> bool:
+    """只在目标群识别 MC 账号绑定命令。"""
+
+    group_id = getattr(event, "group_id", None)
+    return (
+        isinstance(group_id, int)
+        and group_has_target_config(group_id)
+        and is_mc_binding_command(event.get_plaintext())
+    )
+
+
+def mc_binding_self_rule(event: GroupMessageEvent) -> bool:
+    """识别普通成员可执行的本人绑定命令。"""
+
+    parsed = parse_mc_binding_command(event.get_plaintext())
+    return (
+        mc_binding_rule(event)
+        and parsed is not None
+        and parsed[0] in {"bind", "unbind", "list"}
+    )
+
+
+def mc_binding_admin_rule(event: GroupMessageEvent) -> bool:
+    """识别需要超级用户权限的代绑定命令。"""
+
+    parsed = parse_mc_binding_command(event.get_plaintext())
+    return (
+        mc_binding_rule(event)
+        and parsed is not None
+        and parsed[0] in {"admin_bind", "admin_unbind"}
+    )
+
+
+def mc_policy_admin_rule(event: GroupMessageEvent) -> bool:
+    """只在目标群识别服务器策略管理员命令。"""
+
+    group_id = getattr(event, "group_id", None)
+    return (
+        isinstance(group_id, int)
+        and group_has_target_config(group_id)
+        and is_mc_policy_command_prefix(event.get_plaintext())
+    )
+
+
+def mc_help_rule(event: GroupMessageEvent) -> bool:
+    """只在目标群识别帮助命令。"""
+
+    group_id = getattr(event, "group_id", None)
+    return (
+        isinstance(group_id, int)
+        and group_has_target_config(group_id)
+        and is_mc_help_command(event.get_plaintext())
+    )
+
+
 mc_admin_matcher = on_message(
     rule=mc_admin_rule,
     permission=SUPERUSER,
+    priority=1,
+    block=True,
+)
+
+mc_binding_matcher = on_message(
+    rule=mc_binding_self_rule,
+    permission=GROUP,
+    priority=1,
+    block=True,
+)
+
+mc_binding_admin_matcher = on_message(
+    rule=mc_binding_admin_rule,
+    permission=SUPERUSER,
+    priority=1,
+    block=True,
+)
+
+mc_policy_admin_matcher = on_message(
+    rule=mc_policy_admin_rule,
+    permission=SUPERUSER,
+    priority=1,
+    block=True,
+)
+
+mc_help_matcher = on_message(
+    rule=mc_help_rule,
+    permission=GROUP,
     priority=1,
     block=True,
 )
@@ -237,6 +460,252 @@ async def handle_mc_admin(bot: Bot, event: GroupMessageEvent) -> None:
 
     for message in split_mc_command_result(command, result):
         await bot.send(event, message)
+
+
+def _bind_minecraft_account_message(
+    qq_user_id: int,
+    minecraft_name: str,
+    result: str,
+    *,
+    admin_action: bool,
+) -> str:
+    """格式化绑定结果，区分本人操作和管理员代操作。"""
+
+    target = f"QQ {qq_user_id}" if admin_action else "你的 QQ"
+    if result == "bound":
+        if admin_action:
+            return f"✅ 已为 {target} 绑定 MC 账号：{minecraft_name}"
+        return f"✅ 已绑定 MC 账号：{minecraft_name}"
+    if result == "already_bound":
+        return f"ℹ️ MC 账号 {minecraft_name} 已绑定至{target}。"
+    if result == "owned_by_other":
+        return f"❌ MC 账号 {minecraft_name} 已绑定给其他 QQ 用户。"
+    return "❌ MC 账号名称无效，应为 3-16 位英文、数字或下划线。"
+
+
+def _unbind_minecraft_account_message(
+    qq_user_id: int,
+    minecraft_name: str,
+    result: str,
+    *,
+    admin_action: bool,
+) -> str:
+    """格式化解绑结果，避免泄漏其他用户的绑定关系。"""
+
+    target = f"QQ {qq_user_id}" if admin_action else "你的 QQ"
+    if result == "unbound":
+        if admin_action:
+            return f"✅ 已解绑 {target} 的 MC 账号：{minecraft_name}"
+        return f"✅ 已解绑 MC 账号：{minecraft_name}"
+    if result == "not_bound":
+        return f"ℹ️ MC 账号 {minecraft_name} 未绑定至{target}。"
+    return "❌ MC 账号名称无效，应为 3-16 位英文、数字或下划线。"
+
+
+@mc_binding_matcher.handle()
+async def handle_mc_binding(event: GroupMessageEvent) -> None:
+    """处理 QQ 用户自己的 MC 账号绑定操作。"""
+
+    parsed = parse_mc_binding_command(event.get_plaintext())
+    if parsed is None:
+        return
+    action, _, minecraft_name = parsed
+    if action == "list":
+        accounts = get_minecraft_accounts(event.user_id)
+        if not accounts:
+            await mc_binding_matcher.finish("📋 你尚未绑定 MC 账号。")
+        await mc_binding_matcher.finish(
+            "📋 你绑定的 MC 账号：\n"
+            + "\n".join(f"- {account}" for account in accounts)
+        )
+
+    assert minecraft_name is not None
+    if action == "bind":
+        result = bind_minecraft_account(event.user_id, minecraft_name)
+        await mc_binding_matcher.finish(
+            _bind_minecraft_account_message(
+                event.user_id,
+                minecraft_name,
+                result,
+                admin_action=False,
+            )
+        )
+    if action == "unbind":
+        result = unbind_minecraft_account(event.user_id, minecraft_name)
+        await mc_binding_matcher.finish(
+            _unbind_minecraft_account_message(
+                event.user_id,
+                minecraft_name,
+                result,
+                admin_action=False,
+            )
+        )
+
+
+@mc_binding_admin_matcher.handle()
+async def handle_mc_binding_admin(event: GroupMessageEvent) -> None:
+    """处理超级用户为群成员执行的 MC 账号绑定操作。"""
+
+    parsed = parse_mc_binding_command(event.get_plaintext())
+    if parsed is None:
+        return
+    action, qq_user_id, minecraft_name = parsed
+    assert qq_user_id is not None and minecraft_name is not None
+    if action == "admin_bind":
+        result = bind_minecraft_account(qq_user_id, minecraft_name)
+        await mc_binding_admin_matcher.finish(
+            _bind_minecraft_account_message(
+                qq_user_id,
+                minecraft_name,
+                result,
+                admin_action=True,
+            )
+        )
+    if action == "admin_unbind":
+        result = unbind_minecraft_account(qq_user_id, minecraft_name)
+        await mc_binding_admin_matcher.finish(
+            _unbind_minecraft_account_message(
+                qq_user_id,
+                minecraft_name,
+                result,
+                admin_action=True,
+            )
+        )
+
+
+def _policy_sync_message(
+    result: Any,
+    *,
+    success_message: str,
+    deferred_message: str,
+    partial_message: str,
+    online_empty_message: str | None = None,
+) -> str:
+    """将策略协调结果转换为管理员可读的提示。"""
+
+    if int(getattr(result, "failed", 0)) > 0:
+        return partial_message
+    if int(getattr(result, "attempted", 0)) == 0:
+        server_state = SERVER_STATES.get(SERVER_NAME)
+        if online_empty_message and bool(
+            getattr(server_state, "available", False)
+        ):
+            return online_empty_message
+        return deferred_message
+    return success_message
+
+
+def _format_policy_config() -> str:
+    """格式化当前策略配置概览。"""
+
+    configured = get_configured_policy_settings()
+    operator_count = len(get_policy_operator_user_ids())
+    server_state = SERVER_STATES.get(SERVER_NAME)
+    sync_status = (
+        "服务器在线，可立即同步"
+        if bool(getattr(server_state, "available", False))
+        else "等待服务器恢复后同步"
+    )
+
+    def format_setting(key: str) -> str:
+        value = configured.get(key)
+        if value is None:
+            return "未配置"
+        return "开启" if value else "关闭"
+
+    return (
+        "⚙️ MC 策略配置\n"
+        f"OP 授权用户：{operator_count} 人\n"
+        f"死亡不掉落：{format_setting('keep_inventory')}\n"
+        f"防爆保护：{format_setting('mob_griefing')}\n"
+        f"策略同步：{sync_status}"
+    )
+
+
+@mc_policy_admin_matcher.handle()
+async def handle_mc_policy_admin(event: GroupMessageEvent) -> None:
+    """处理超级用户的 OP 授权和游戏规则配置命令。"""
+
+    parsed = parse_mc_policy_command(event.get_plaintext())
+    if parsed is None:
+        await mc_policy_admin_matcher.finish(
+            "用法：/MC设置OP @成员、/MC取消OP @成员、"
+            "/MC设置 <死亡不掉落|防爆保护> <开|关> 或 /MC配置"
+        )
+        return
+
+    action, value = parsed
+    if action in {"set_op", "unset_op"}:
+        target_user_id = extract_single_at_user_id(event)
+        if target_user_id is None:
+            await mc_policy_admin_matcher.finish(
+                "用法：/MC设置OP @成员 或 /MC取消OP @成员"
+            )
+            return
+        if action == "set_op":
+            if not get_minecraft_accounts(target_user_id):
+                await mc_policy_admin_matcher.finish(
+                    "❌ 该 QQ 用户尚未绑定 MC 账号，请先完成绑定。"
+                )
+                return
+            set_policy_operator(target_user_id, True)
+            result = await reconcile_server_policy()
+            await mc_policy_admin_matcher.finish(
+                _policy_sync_message(
+                    result,
+                    success_message="✅ 已保存 OP 授权并完成服务器同步。",
+                    deferred_message="✅ OP 授权已保存，服务器当前不可用，恢复后将自动同步。",
+                    partial_message="⚠️ OP 授权已保存，部分账号同步失败，服务器恢复后将自动重试。",
+                    online_empty_message=(
+                        "✅ OP 授权已保存，当前没有在线账号；账号上线后将自动设置 OP。"
+                    ),
+                )
+            )
+            return
+
+        set_policy_operator(target_user_id, False)
+        result = await revoke_server_operator(target_user_id)
+        await mc_policy_admin_matcher.finish(
+            _policy_sync_message(
+                result,
+                success_message="✅ 已取消 OP 授权并完成在线账号同步。",
+                deferred_message="✅ OP 授权已取消，服务器当前不可用，恢复后不会再次授予 OP。",
+                partial_message="⚠️ OP 授权已取消，部分在线账号撤销失败，请稍后检查。",
+                online_empty_message=(
+                    "✅ 已取消 OP 授权，当前没有在线账号需要撤销。"
+                ),
+            )
+        )
+        return
+
+    if action == "set_rule":
+        assert value is not None
+        setting_key, raw_enabled = value.split("=", maxsplit=1)
+        enabled = raw_enabled == "true"
+        set_policy_setting(setting_key, enabled)
+        result = await reconcile_server_policy()
+        await mc_policy_admin_matcher.finish(
+            _policy_sync_message(
+                result,
+                success_message="✅ MC 规则配置已保存并完成服务器同步。",
+                deferred_message="✅ 配置已保存，服务器当前不可用，恢复后将自动同步。",
+                partial_message="⚠️ 配置已保存，部分规则同步失败，服务器恢复后将自动重试。",
+            )
+        )
+        return
+
+    await mc_policy_admin_matcher.finish(_format_policy_config())
+
+
+@mc_help_matcher.handle()
+async def handle_mc_help(event: GroupMessageEvent) -> None:
+    """发送帮助卡片；渲染不可用时回退为同内容文字。"""
+
+    image_data = await render_mc_help_card()
+    if image_data is None:
+        await mc_help_matcher.finish(build_mc_help_text())
+        return
+    await mc_help_matcher.finish(MessageSegment.image(image_data))
 
 
 @qq_relay_matcher.handle()

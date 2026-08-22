@@ -36,6 +36,7 @@ from .formatters import (
     parse_list_response,
 )
 from .handlers import build_playtime_result
+from .help_cards import build_mc_help_text, render_mc_help_card
 from .messages import broadcast_to_group, group_message_worker
 from .monitor import (
     broadcast_chat_to_minecraft,
@@ -45,8 +46,20 @@ from .monitor import (
     poll_all_servers_once,
     poll_server_state,
     query_server_state,
+    reconcile_server_policy,
+    revoke_server_operator,
     start_minecraft_monitor,
     stop_minecraft_background_tasks,
+)
+from .playtime import (
+    bind_minecraft_account,
+    get_configured_policy_settings,
+    get_minecraft_accounts,
+    get_policy_operator_user_ids,
+    get_policy_settings,
+    set_policy_operator,
+    set_policy_setting,
+    unbind_minecraft_account,
 )
 from .rcon import (
     RconAuthenticationError,
@@ -60,11 +73,12 @@ from .state import ServerPlayerState
 
 __plugin_meta__ = PluginMetadata(
     name="Minecraft Tools",
-    description="通过 RCON 连接 Minecraft，并在 QQ 群与游戏之间转发状态和聊天。",
+    description="通过 RCON 连接 Minecraft，管理服务器状态、策略并在 QQ 群与游戏之间转发聊天。",
     usage=(
         "配置 Minecraft RCON 和唯一目标群后自动推送玩家加入、退出通知；"
         "发送 /MC状态 查询在线玩家，发送 /MC时长 查询游玩时长；"
-        "超级用户可发送 /MC指令 <命令> 执行服务端管理员命令；"
+        "发送 /MC帮助 查看全部指令；超级用户可配置 OP、死亡不掉落和防爆保护，"
+        "也可发送 /MC指令 <命令> 执行服务端管理员命令；"
         "目标群普通消息会转发到 Minecraft。"
     ),
 )
@@ -80,10 +94,18 @@ GROUP_MESSAGE_RECENT = _state.GROUP_MESSAGE_RECENT
 mc_status_matcher = _handlers.mc_status_matcher
 mc_playtime_matcher = _handlers.mc_playtime_matcher
 mc_admin_matcher = _handlers.mc_admin_matcher
+mc_binding_matcher = _handlers.mc_binding_matcher
+mc_binding_admin_matcher = _handlers.mc_binding_admin_matcher
+mc_policy_admin_matcher = _handlers.mc_policy_admin_matcher
+mc_help_matcher = _handlers.mc_help_matcher
 qq_relay_matcher = _handlers.qq_relay_matcher
 handle_mc_status = _handlers.handle_mc_status
 handle_mc_playtime = _handlers.handle_mc_playtime
 handle_mc_admin = _handlers.handle_mc_admin
+handle_mc_binding = _handlers.handle_mc_binding
+handle_mc_binding_admin = _handlers.handle_mc_binding_admin
+handle_mc_policy_admin = _handlers.handle_mc_policy_admin
+handle_mc_help = _handlers.handle_mc_help
 handle_qq_relay = _handlers.handle_qq_relay
 
 
@@ -111,8 +133,10 @@ __all__ = [
     "RconError",
     "RconProtocolError",
     "ServerPlayerState",
+    "bind_minecraft_account",
     "broadcast_chat_to_minecraft",
     "broadcast_to_group",
+    "build_mc_help_text",
     "build_playtime_result",
     "close_rcon_client",
     "execute_admin_command",
@@ -121,16 +145,28 @@ __all__ = [
     "format_poll_change_card",
     "format_status_card",
     "get_group_id",
+    "get_configured_policy_settings",
     "get_poll_interval",
+    "get_minecraft_accounts",
+    "get_policy_operator_user_ids",
+    "get_policy_settings",
     "get_qq_chat_prefix",
     "group_message_worker",
     "handle_mc_playtime",
     "handle_mc_admin",
+    "handle_mc_binding",
+    "handle_mc_binding_admin",
+    "handle_mc_policy_admin",
+    "handle_mc_help",
     "handle_mc_status",
     "handle_qq_relay",
     "load_rcon_config",
     "mc_playtime_matcher",
     "mc_admin_matcher",
+    "mc_binding_matcher",
+    "mc_binding_admin_matcher",
+    "mc_policy_admin_matcher",
+    "mc_help_matcher",
     "mc_status_matcher",
     "qq_relay_matcher",
     "monitor_enabled",
@@ -138,6 +174,12 @@ __all__ = [
     "poll_all_servers_once",
     "poll_server_state",
     "query_server_state",
+    "reconcile_server_policy",
+    "render_mc_help_card",
+    "revoke_server_operator",
+    "set_policy_operator",
+    "set_policy_setting",
     "start_minecraft_monitor",
     "stop_minecraft_background_tasks",
+    "unbind_minecraft_account",
 ]

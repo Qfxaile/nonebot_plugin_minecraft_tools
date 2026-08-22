@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="mc_help_card.css" />
+  </head>
+  <body>
+    <main
+      class="scene"
+      {% if background_image %}style="--background-image: url('{{ background_image }}')"{% endif %}
+    >
+      <section class="shell">
+        <header class="topbar glass">
+          <div>
+            <p class="eyebrow">MINECRAFT TOOLS</p>
+            <h1>{{ title }}</h1>
+            <p class="subtitle">QQ 群 Minecraft 服务器指令速查</p>
+          </div>
+          <time>{{ generated_at }}</time>
+        </header>
+
+        <div class="sections">
+          {% for section in sections %}
+            <section class="section glass">
+              <header class="section-heading">
+                <h2>{{ section["title"] }}</h2>
+                <span>{{ section["permission"] }}</span>
+              </header>
+              <div class="items">
+                {% for item in section["items"] %}
+                  <div class="item">
+                    <span class="item-icon" aria-hidden="true">✦</span>
+                    <div class="item-copy">
+                      <code>{% if item["has_leading_slash"] %}/{% endif %}{{ item["command"] }}</code>
+                      <span>{{ item["description"] }}</span>
+                    </div>
+                  </div>
+                {% endfor %}
+              </div>
+            </section>
+          {% endfor %}
+        </div>
+        <footer class="footer glass">Minecraft Tools · Help Card</footer>
+      </section>
+    </main>
+  </body>
+</html>
