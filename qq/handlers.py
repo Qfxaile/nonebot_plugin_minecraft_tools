@@ -9,6 +9,7 @@ from nonebot.adapters.onebot.v11 import Bot
 from nonebot.adapters.onebot.v11 import GroupMessageEvent
 from nonebot.adapters.onebot.v11 import MessageSegment
 from nonebot.adapters.onebot.v11.permission import GROUP
+from nonebot.exception import AdapterException
 from nonebot.permission import SUPERUSER
 
 from ..core.config import SERVER_NAME, get_group_id, get_qq_chat_prefix
@@ -24,6 +25,7 @@ from ..minecraft.monitor import (
 from ..minecraft.playtime import (
     bind_minecraft_account,
     get_configured_policy_settings,
+    get_minecraft_account_owners,
     get_minecraft_accounts,
     get_players,
     get_playtime,
@@ -63,6 +65,7 @@ MC_BINDING_COMMANDS = {
     "/mc绑定列表": "list",
     "/mc代绑": "admin_bind",
     "/mc代解绑": "admin_unbind",
+    "/mc全部绑定": "admin_list",
 }
 MC_POLICY_COMMANDS = {
     "/mc设置op": "set_op",
@@ -136,7 +139,7 @@ def parse_mc_binding_command(
     if not parts:
         return None
     action = MC_BINDING_COMMANDS.get(parts[0].casefold())
-    if action == "list" and len(parts) == 1:
+    if action in {"list", "admin_list"} and len(parts) == 1:
         return action, None, None
     if action in {"bind", "unbind"} and len(parts) == 2:
         return action, None, parts[1]
@@ -306,13 +309,13 @@ def mc_binding_self_rule(event: GroupMessageEvent) -> bool:
 
 
 def mc_binding_admin_rule(event: GroupMessageEvent) -> bool:
-    """识别需要超级用户权限的代绑定命令。"""
+    """识别需要超级用户权限的绑定管理命令。"""
 
     parsed = parse_mc_binding_command(event.get_plaintext())
     return (
         mc_binding_rule(event)
         and parsed is not None
-        and parsed[0] in {"admin_bind", "admin_unbind"}
+        and parsed[0] in {"admin_bind", "admin_unbind", "admin_list"}
     )
 
 
@@ -379,7 +382,7 @@ def _take_text_chunk(text: str, limit: int) -> tuple[str, str]:
 
     if len(text) <= limit:
         return text, ""
-    split_at = text.rfind("\n", 0, limit + 1)
+    split_at = text.rfind("\n", 0, limit)
     if split_at <= 0:
         split_at = limit
     else:
@@ -543,13 +546,39 @@ async def handle_mc_binding(event: GroupMessageEvent) -> None:
 
 
 @mc_binding_admin_matcher.handle()
-async def handle_mc_binding_admin(event: GroupMessageEvent) -> None:
-    """处理超级用户为群成员执行的 MC 账号绑定操作。"""
+async def handle_mc_binding_admin(bot: Bot, event: GroupMessageEvent) -> None:
+    """处理超级用户的 MC 账号绑定管理操作。"""
 
     parsed = parse_mc_binding_command(event.get_plaintext())
     if parsed is None:
         return
     action, qq_user_id, minecraft_name = parsed
+    if action == "admin_list":
+        owners = await asyncio.to_thread(get_minecraft_account_owners)
+        if owners:
+            rows = sorted(
+                owners.items(), key=lambda item: (item[1], item[0].casefold())
+            )
+            remaining = f"📋 全部 MC 账号绑定（{len(rows)} 条）：\n" + "\n".join(
+                f"{owner} → {name}" for name, owner in rows
+            )
+        else:
+            remaining = "📋 暂无 MC 账号绑定。"
+
+        # 全量绑定只通过私聊发送给发起查询的超级用户。
+        try:
+            while remaining:
+                message, remaining = _take_text_chunk(
+                    remaining, MC_COMMAND_RESULT_MAX_LENGTH
+                )
+                await bot.send_private_msg(user_id=event.user_id, message=message)
+        except AdapterException as exc:
+            logger.warning(f"发送 MC 绑定列表私聊失败：{type(exc).__name__}")
+            await mc_binding_admin_matcher.finish(
+                "❌ 未能完整私聊发送绑定列表，请确认机器人可以向你发送私聊后重试。"
+            )
+        return
+
     assert qq_user_id is not None and minecraft_name is not None
     if action == "admin_bind":
         result = bind_minecraft_account(qq_user_id, minecraft_name)
