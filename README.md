@@ -135,6 +135,7 @@ MINECRAFT_GROUP_ID=965502761
 ```env
 MINECRAFT_MONITOR_ENABLED=true
 MINECRAFT_POLL_INTERVAL=5
+MINECRAFT_PRESENCE_WINDOW=120
 MINECRAFT_DAILY_REPORT_TIME=23:59:59
 MINECRAFT_QQ_CHAT_PREFIX=QQ
 ```
@@ -145,6 +146,12 @@ MINECRAFT_QQ_CHAT_PREFIX=QQ
 
 `MINECRAFT_QQ_CHAT_PREFIX` 控制 Minecraft 聊天中方括号内的前缀，未配置、为空或
 仅包含空白字符时使用默认值 `QQ`。
+
+`MINECRAFT_PRESENCE_WINDOW` 设置防刷屏滑动窗口的秒数，默认 120 秒，设为 `0` 可关闭。
+开启后，每条上下线通知只记录一位玩家的变化。同一玩家在窗口内第 3 次上下线时，
+机器人会尝试撤回该玩家在窗口内已发送的通知，并跳过尚未发出的通知。最近一个窗口
+内少于 3 次变化时恢复发送。撤回只针对发送未满 120 秒的消息，实际能否撤回由 QQ
+决定。在线名单、游玩时长统计和服务连接状态通知照常更新。
 
 ## QQ 消息转发
 

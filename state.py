@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 
+from .presence import PresenceNotice, PresenceWindow
+
 
 @dataclass
 class ServerPlayerState:
@@ -20,10 +22,12 @@ SERVER_STATES: dict[str, ServerPlayerState] = {}
 POLL_STATES: dict[str, ServerPlayerState] = {}
 
 # QQ 群可靠发送队列及其后台任务。
-GROUP_MESSAGE_QUEUES: dict[int, asyncio.Queue[str]] = {}
+GROUP_MESSAGE_QUEUES: dict[int, asyncio.Queue[str | PresenceNotice]] = {}
 GROUP_MESSAGE_WORKERS: dict[int, asyncio.Task[None]] = {}
 GROUP_MESSAGE_PENDING: dict[int, dict[str, int]] = {}
 GROUP_MESSAGE_RECENT: dict[int, tuple[str, float]] = {}
+PRESENCE_WINDOW = PresenceWindow()
+PRESENCE_RECALL_TASKS: set[asyncio.Task[None]] = set()
 
 # 全局轮询任务。
 MONITOR_TASK: asyncio.Task[None] | None = None

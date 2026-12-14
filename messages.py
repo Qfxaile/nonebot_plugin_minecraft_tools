@@ -10,22 +10,28 @@ from nonebot.adapters.onebot.v11 import MessageSegment
 
 from .config import get_group_id, get_poll_interval
 from .log import logger
+from .presence import GroupMessageReceipt, PresenceNotice
 from .state import (
     GROUP_MESSAGE_PENDING,
     GROUP_MESSAGE_QUEUES,
     GROUP_MESSAGE_RECENT,
     GROUP_MESSAGE_WORKERS,
+    PRESENCE_RECALL_TASKS,
+    PRESENCE_WINDOW,
 )
 
 
 SendMessage = Callable[[int, str], Awaitable[bool]]
 RetryInterval = Callable[[], float]
 GroupIdLoader = Callable[[], int]
-WorkerFactory = Callable[[int], asyncio.Queue[str]]
+GroupMessage = str | PresenceNotice
+WorkerFactory = Callable[[int], asyncio.Queue[GroupMessage]]
 
 MAX_GROUP_MESSAGE_QUEUE_SIZE = 500
 MAX_GROUP_MESSAGE_ATTEMPTS = 60
 DUPLICATE_MESSAGE_WINDOW = 2.0
+MAX_RECALL_AGE = 120.0
+MAX_RECALL_TIMEOUT = 5.0
 
 
 def get_onebot() -> OneBotV11Bot | None:
@@ -40,25 +46,86 @@ def get_onebot() -> OneBotV11Bot | None:
 async def send_group_message(group_id: int, message: str) -> bool:
     """尝试向唯一目标 QQ 群发送一次消息。"""
 
+    return await _send_group_message(group_id, message) is not None
+
+
+async def _send_group_message(group_id: int, message: str) -> GroupMessageReceipt | None:
     onebot = get_onebot()
     if onebot is None:
         logger.debug(f"发送 Minecraft 消息到 QQ 群 {group_id} 失败：OneBot 未连接")
-        return False
+        return None
+    sent_at = time.monotonic()
     try:
-        await onebot.send_group_msg(
+        result = await onebot.send_group_msg(
             group_id=group_id,
             message=MessageSegment.text(message),
         )
     except Exception as exc:
         logger.debug(f"发送 Minecraft 消息到 QQ 群 {group_id} 失败: {exc}")
-        return False
+        return None
     logger.info(f"Minecraft 消息已发送到 QQ 群 {group_id}")
-    return True
+    message_id = result.get("message_id") if isinstance(result, dict) else None
+    return GroupMessageReceipt(
+        onebot, message_id if type(message_id) is int else None, sent_at
+    )
+
+
+async def _recall_presence_notice(receipt: GroupMessageReceipt) -> None:
+    remaining = MAX_RECALL_AGE - (time.monotonic() - receipt.sent_at)
+    if remaining <= 0 or receipt.message_id is None:
+        return
+    try:
+        await asyncio.wait_for(
+            receipt.bot.delete_msg(message_id=receipt.message_id),
+            timeout=min(remaining, MAX_RECALL_TIMEOUT),
+        )
+    except Exception as exc:
+        logger.warning(f"撤回 Minecraft 上下线通知 {receipt.message_id} 失败: {exc}")
+
+
+def _schedule_presence_recall(notice: PresenceNotice) -> None:
+    if notice.receipt is None or notice.receipt.message_id is None:
+        return
+    task = asyncio.create_task(_recall_presence_notice(notice.receipt))
+    PRESENCE_RECALL_TASKS.add(task)
+    task.add_done_callback(PRESENCE_RECALL_TASKS.discard)
+
+
+async def _deliver_presence_notice(group_id: int, notice: PresenceNotice) -> bool:
+    if notice.cancelled:
+        return True
+    notice.receipt = await _send_group_message(group_id, notice.text)
+    if notice.cancelled:
+        # 发送期间触发抑制时，拿到消息 ID 后立即补撤回。
+        _schedule_presence_recall(notice)
+        return True
+    return notice.receipt is not None
+
+
+def enqueue_presence_notice(
+    player: str, message: str, window: float, *, observed_at: float
+) -> None:
+    """记录玩家变化，取消频繁进出通知或将正常通知加入群队列。"""
+
+    try:
+        group_id = get_group_id()
+    except ValueError as exc:
+        logger.error(f"Minecraft RCON 群配置无效: {exc}")
+        return
+
+    notice = PresenceNotice(message)
+    for previous in PRESENCE_WINDOW.record(
+        group_id, player, notice, observed_at, window
+    ):
+        _schedule_presence_recall(previous)
+    if notice.cancelled:
+        return
+    _enqueue_group_message(group_id, ensure_group_message_worker(group_id), notice)
 
 
 async def group_message_worker(
     group_id: int,
-    message_queue: asyncio.Queue[str],
+    message_queue: asyncio.Queue[GroupMessage],
     *,
     send_message: SendMessage = send_group_message,
     retry_interval: RetryInterval = get_poll_interval,
@@ -72,7 +139,13 @@ async def group_message_worker(
             message = await message_queue.get()
             failed_attempts = 0
             try:
-                while not await send_message(group_id, message):
+                while True:
+                    if isinstance(message, PresenceNotice):
+                        delivered = await _deliver_presence_notice(group_id, message)
+                    else:
+                        delivered = await send_message(group_id, message)
+                    if delivered:
+                        break
                     failed_attempts += 1
                     if failed_attempts >= max_attempts:
                         logger.error(
@@ -89,7 +162,7 @@ async def group_message_worker(
             finally:
                 message_queue.task_done()
                 pending_messages = GROUP_MESSAGE_PENDING.get(group_id)
-                if pending_messages is not None:
+                if isinstance(message, str) and pending_messages is not None:
                     remaining = pending_messages.get(message, 0) - 1
                     if remaining > 0:
                         pending_messages[message] = remaining
@@ -102,7 +175,7 @@ async def group_message_worker(
         raise
 
 
-def ensure_group_message_worker(group_id: int) -> asyncio.Queue[str]:
+def ensure_group_message_worker(group_id: int) -> asyncio.Queue[GroupMessage]:
     """确保目标群存在唯一的可靠发送队列和后台任务。"""
 
     message_queue = GROUP_MESSAGE_QUEUES.setdefault(
@@ -144,6 +217,15 @@ async def broadcast_to_group(
         return
 
     message_queue = worker_factory(group_id)
+    if _enqueue_group_message(group_id, message_queue, message):
+        pending_messages = GROUP_MESSAGE_PENDING.setdefault(group_id, {})
+        pending_messages[message] = pending_messages.get(message, 0) + 1
+        GROUP_MESSAGE_RECENT[group_id] = (message, now)
+
+
+def _enqueue_group_message(
+    group_id: int, message_queue: asyncio.Queue[GroupMessage], message: GroupMessage
+) -> bool:
     try:
         message_queue.put_nowait(message)
     except asyncio.QueueFull:
@@ -151,12 +233,9 @@ async def broadcast_to_group(
             f"QQ 群 {group_id} 的 Minecraft 消息队列已达到 "
             f"{message_queue.maxsize} 条，已丢弃最新消息"
         )
-        return
-
-    pending_messages = GROUP_MESSAGE_PENDING.setdefault(group_id, {})
-    pending_messages[message] = pending_messages.get(message, 0) + 1
-    GROUP_MESSAGE_RECENT[group_id] = (message, now)
+        return False
     logger.debug(
         f"Minecraft 消息已加入 QQ 群 {group_id} 发送队列，"
         f"当前队列长度 {message_queue.qsize()}"
     )
+    return True

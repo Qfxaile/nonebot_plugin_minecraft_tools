@@ -90,6 +90,8 @@ def format_poll_change_card(
     previous: ServerPlayerState,
     current: ServerPlayerState,
     left_player_durations: dict[str, float] | None = None,
+    *,
+    player: str | None = None,
 ) -> str:
     """生成 RCON 轮询发现状态变化时的通知卡片。"""
 
@@ -101,6 +103,14 @@ def format_poll_change_card(
     else:
         joined_players = current.players - previous.players
         left_players = previous.players - current.players
+        if player is not None:
+            joined_players &= {player}
+            left_players &= {player}
+            left_player_durations = {
+                name: duration
+                for name, duration in (left_player_durations or {}).items()
+                if name == player
+            }
         title_lines: list[str] = []
         if joined_players:
             names = "、".join(sorted(joined_players, key=str.casefold))

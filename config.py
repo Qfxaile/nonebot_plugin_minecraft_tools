@@ -17,12 +17,14 @@ CONFIG_KEY_RCON_PASSWORD = "minecraft_rcon_password"
 CONFIG_KEY_GROUP_ID = "minecraft_group_id"
 CONFIG_KEY_MONITOR_ENABLED = "minecraft_monitor_enabled"
 CONFIG_KEY_POLL_INTERVAL = "minecraft_poll_interval"
+CONFIG_KEY_PRESENCE_WINDOW = "minecraft_presence_window"
 CONFIG_KEY_DAILY_REPORT_TIME = "minecraft_daily_report_time"
 CONFIG_KEY_QQ_CHAT_PREFIX = "minecraft_qq_chat_prefix"
 
 PLUGIN_DIR = Path(__file__).parent
 SERVER_NAME = "Minecraft"
 DEFAULT_POLL_INTERVAL = 5.0
+DEFAULT_PRESENCE_WINDOW = 120.0
 MIN_POLL_INTERVAL = 1.0
 RCON_COMMAND_TIMEOUT = 10.0
 DEFAULT_DAILY_REPORT_TIME = "23:59:59"
@@ -132,6 +134,18 @@ def get_poll_interval(config: Any | None = None) -> float:
         )
         return MIN_POLL_INTERVAL
     return interval
+
+
+def get_presence_window(config: Any | None = None) -> float:
+    """读取玩家上下线抑制窗口秒数，0 表示关闭。"""
+
+    config = config if config is not None else get_driver().config
+    raw_value = getattr(config, CONFIG_KEY_PRESENCE_WINDOW, DEFAULT_PRESENCE_WINDOW)
+    try:
+        window = float(raw_value)
+    except (TypeError, ValueError):
+        window = DEFAULT_PRESENCE_WINDOW
+    return window if math.isfinite(window) and window >= 0 else DEFAULT_PRESENCE_WINDOW
 
 
 def get_daily_report_time(

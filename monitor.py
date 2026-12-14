@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
 
 from nonebot import get_driver
@@ -10,12 +11,13 @@ from .config import (
     RCON_COMMAND_TIMEOUT,
     SERVER_NAME,
     get_poll_interval,
+    get_presence_window,
     load_rcon_config,
     monitor_enabled,
 )
 from .formatters import format_poll_change_card, parse_list_response
 from .log import logger
-from .messages import broadcast_to_group
+from .messages import broadcast_to_group, enqueue_presence_notice
 from .playtime import (
     close_all_sessions,
     get_configured_policy_settings,
@@ -258,6 +260,7 @@ async def _poll_server_state(
     state = SERVER_STATES.setdefault(SERVER_NAME, ServerPlayerState())
     previous = copy_server_state(POLL_STATES.get(SERVER_NAME, ServerPlayerState()))
     left_player_durations: dict[str, float] = {}
+    observed_at = None
     logger.debug("开始执行 Minecraft RCON 玩家状态轮询")
 
     try:
@@ -275,6 +278,7 @@ async def _poll_server_state(
         else:
             logger.debug(f"Minecraft RCON 轮询仍然失败: {exc}")
     else:
+        observed_at = time.monotonic()
         logger.debug(
             f"Minecraft RCON 轮询成功，在线 {count} 人: "
             f"{', '.join(sorted(players)) if players else '无'}"
@@ -357,13 +361,28 @@ async def _poll_server_state(
         return state
 
     if poll_state_changed(previous, state):
-        await broadcast(
-            format_poll_change_card(
-                previous,
-                state,
-                left_player_durations=left_player_durations,
+        changed_players = state.players ^ previous.players
+        window = get_presence_window() if broadcast is broadcast_to_group else 0
+        if (
+            window
+            and observed_at is not None
+            and previous.available
+            and state.available
+            and changed_players
+        ):
+            for player in sorted(changed_players, key=str.casefold):
+                enqueue_presence_notice(
+                    player,
+                    format_poll_change_card(
+                        previous, state, left_player_durations, player=player
+                    ),
+                    window,
+                    observed_at=observed_at,
+                )
+        else:
+            await broadcast(
+                format_poll_change_card(previous, state, left_player_durations)
             )
-        )
     POLL_STATES[SERVER_NAME] = copy_server_state(state)
     return state
 
@@ -459,6 +478,7 @@ async def stop_minecraft_background_tasks() -> None:
         for task in (
             runtime_state.MONITOR_TASK,
             *runtime_state.GROUP_MESSAGE_WORKERS.values(),
+            *runtime_state.PRESENCE_RECALL_TASKS,
         )
         if task is not None and not task.done()
     ]
@@ -482,5 +502,7 @@ async def stop_minecraft_background_tasks() -> None:
     runtime_state.GROUP_MESSAGE_QUEUES.clear()
     runtime_state.GROUP_MESSAGE_PENDING.clear()
     runtime_state.GROUP_MESSAGE_RECENT.clear()
+    runtime_state.PRESENCE_RECALL_TASKS.clear()
+    runtime_state.PRESENCE_WINDOW.clear()
     runtime_state.SESSION_TRUNCATION_PENDING = False
     logger.info("Minecraft RCON 监听和消息后台任务已停止")
