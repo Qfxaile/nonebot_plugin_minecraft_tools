@@ -13,12 +13,12 @@ from nonebot import require
 require("nonebot_plugin_htmlrender")
 from nonebot_plugin_htmlrender import render_template
 
+from ..core.log import logger
+from .card_assets import TEMPLATES_DIR, background_images, random_background_uri
 from .formatters import format_duration
-from .card_assets import background_images, random_background_uri
-from .log import logger
 
 
-TEMPLATE_DIR = Path(__file__).parent / "templates" / "playtime"
+TEMPLATE_DIR = TEMPLATES_DIR / "playtime"
 TEMPLATE_NAME = "playtime_card.html"
 CARD_VIEWPORT_WIDTH = 720
 MAX_PLAYTIME_CARD_PLAYERS = 10

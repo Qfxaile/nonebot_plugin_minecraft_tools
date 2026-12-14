@@ -8,10 +8,10 @@ from nonebot import get_bots
 from nonebot.adapters.onebot.v11 import Bot as OneBotV11Bot
 from nonebot.adapters.onebot.v11 import MessageSegment
 
-from .config import get_group_id, get_poll_interval
-from .log import logger
-from .presence import GroupMessageReceipt, PresenceNotice
-from .state import (
+from ..core.config import get_group_id, get_poll_interval
+from ..core.log import logger
+from ..core.presence import GroupMessageReceipt, PresenceNotice
+from ..core.state import (
     GROUP_MESSAGE_PENDING,
     GROUP_MESSAGE_QUEUES,
     GROUP_MESSAGE_RECENT,

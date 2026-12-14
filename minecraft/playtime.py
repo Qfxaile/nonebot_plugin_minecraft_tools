@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .config import PLUGIN_DIR
+from ..core.config import PLUGIN_DIR
 from .player_names import normalize_minecraft_player_name
 
 

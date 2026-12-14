@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 from nonebot import require
@@ -11,11 +10,11 @@ from nonebot import require
 require("nonebot_plugin_htmlrender")
 from nonebot_plugin_htmlrender import render_template
 
-from .card_assets import random_background_uri
-from .log import logger
+from ..core.log import logger
+from .card_assets import TEMPLATES_DIR, random_background_uri
 
 
-TEMPLATE_DIR = Path(__file__).parent / "templates" / "help"
+TEMPLATE_DIR = TEMPLATES_DIR / "help"
 TEMPLATE_NAME = "mc_help_card.html"
 CARD_VIEWPORT_WIDTH = 720
 HELP_RENDER_SEMAPHORE = asyncio.Semaphore(1)

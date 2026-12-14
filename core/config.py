@@ -21,7 +21,8 @@ CONFIG_KEY_PRESENCE_WINDOW = "minecraft_presence_window"
 CONFIG_KEY_DAILY_REPORT_TIME = "minecraft_daily_report_time"
 CONFIG_KEY_QQ_CHAT_PREFIX = "minecraft_qq_chat_prefix"
 
-PLUGIN_DIR = Path(__file__).parent
+# 模板目录和宿主数据路径统一从插件根目录定位。
+PLUGIN_DIR = Path(__file__).resolve().parents[1]
 SERVER_NAME = "Minecraft"
 DEFAULT_POLL_INTERVAL = 5.0
 DEFAULT_PRESENCE_WINDOW = 120.0

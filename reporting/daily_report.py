@@ -5,10 +5,10 @@ import asyncio
 from nonebot.adapters.onebot.v11 import MessageSegment
 from nonebot_plugin_apscheduler import scheduler
 
-from .config import SERVER_NAME, get_daily_report_time, get_group_id
-from .handlers import build_playtime_result
-from .log import logger
-from .messages import get_onebot
+from ..core.config import SERVER_NAME, get_daily_report_time, get_group_id
+from ..core.log import logger
+from ..qq.handlers import build_playtime_result
+from ..qq.messages import get_onebot
 from .playtime_cards import render_playtime_card
 
 

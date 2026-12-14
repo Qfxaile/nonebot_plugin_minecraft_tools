@@ -3,8 +3,10 @@ from __future__ import annotations
 import random
 from pathlib import Path
 
+from ..core.config import PLUGIN_DIR
 
-TEMPLATES_DIR = Path(__file__).parent / "templates"
+
+TEMPLATES_DIR = PLUGIN_DIR / "templates"
 BACKGROUND_DIR = TEMPLATES_DIR / "backgrounds"
 BACKGROUND_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 

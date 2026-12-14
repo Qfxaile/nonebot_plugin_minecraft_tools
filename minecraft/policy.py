@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 
-from .log import logger
+from ..core.log import logger
 from .player_names import normalize_minecraft_player_name
 
 

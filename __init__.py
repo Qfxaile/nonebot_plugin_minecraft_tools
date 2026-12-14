@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from nonebot.plugin import PluginMetadata
 
-from . import daily_report as _daily_report
-from . import handlers as _handlers
-from . import state as _state
-from .config import (
+from .core import state as _state
+from .core.config import (
     CONFIG_KEY_GROUP_ID,
     CONFIG_KEY_MONITOR_ENABLED,
     CONFIG_KEY_POLL_INTERVAL,
@@ -27,18 +25,8 @@ from .config import (
     load_rcon_config,
     monitor_enabled,
 )
-from .formatters import (
-    MINECRAFT_COLOR_CODE,
-    PLAYER_COUNT_PATTERNS,
-    format_duration,
-    format_poll_change_card,
-    format_status_card,
-    parse_list_response,
-)
-from .handlers import build_playtime_result
-from .help_cards import build_mc_help_text, render_mc_help_card
-from .messages import broadcast_to_group, group_message_worker
-from .monitor import (
+from .core.state import ServerPlayerState
+from .minecraft.monitor import (
     broadcast_chat_to_minecraft,
     close_rcon_client,
     execute_admin_command,
@@ -51,7 +39,12 @@ from .monitor import (
     start_minecraft_monitor,
     stop_minecraft_background_tasks,
 )
-from .playtime import (
+from .minecraft.player_names import (
+    MINECRAFT_COLOR_CODE,
+    PLAYER_COUNT_PATTERNS,
+    parse_list_response,
+)
+from .minecraft.playtime import (
     bind_minecraft_account,
     get_configured_policy_settings,
     get_minecraft_accounts,
@@ -61,14 +54,23 @@ from .playtime import (
     set_policy_setting,
     unbind_minecraft_account,
 )
-from .rcon import (
+from .minecraft.rcon import (
     RconAuthenticationError,
     RconClient,
     RconCommandResultUnknownError,
     RconError,
     RconProtocolError,
 )
-from .state import ServerPlayerState
+from .qq import handlers as _handlers
+from .qq.handlers import build_playtime_result
+from .qq.messages import broadcast_to_group, group_message_worker
+from .reporting import daily_report as _daily_report
+from .reporting.formatters import (
+    format_duration,
+    format_poll_change_card,
+    format_status_card,
+)
+from .reporting.help_cards import build_mc_help_text, render_mc_help_card
 
 
 __plugin_meta__ = PluginMetadata(

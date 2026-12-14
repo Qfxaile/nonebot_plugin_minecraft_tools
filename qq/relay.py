@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Protocol
 
-from .log import logger
+from ..core.log import logger
 
 
 SEGMENT_PLACEHOLDERS = {
