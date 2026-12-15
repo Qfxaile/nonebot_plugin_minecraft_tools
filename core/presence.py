@@ -1,13 +1,10 @@
 from __future__ import annotations
 
-from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from nonebot.adapters.onebot.v11 import Bot
-
-PRESENCE_CHANGE_THRESHOLD = 3
 
 
 @dataclass(frozen=True)
@@ -25,12 +22,10 @@ class PresenceNotice:
 
 
 class PresenceWindow:
-    """按群和玩家跟踪窗口内的上下线事件。"""
+    """按群和玩家跟踪等待重进的退出通知。"""
 
     def __init__(self) -> None:
-        self._events: dict[
-            tuple[int, str], deque[tuple[float, PresenceNotice]]
-        ] = {}
+        self._pending_leaves: dict[tuple[int, str], tuple[float, PresenceNotice]] = {}
 
     def record(
         self,
@@ -39,29 +34,28 @@ class PresenceWindow:
         notice: PresenceNotice,
         now: float,
         window: float,
-    ) -> list[PresenceNotice]:
-        """第三次及后续变化触发抑制，返回刚取消的旧通知。"""
+        *,
+        joined: bool,
+    ) -> PresenceNotice | None:
+        """退出先发送，窗口内重进时取消这一对通知。"""
 
-        for key, events in list(self._events.items()):
-            while events and now - events[0][0] >= window:
-                events.popleft()
-            if not events:
-                del self._events[key]
+        for key, (left_at, _) in list(self._pending_leaves.items()):
+            if now - left_at >= window:
+                del self._pending_leaves[key]
 
-        events = self._events.setdefault(
-            (group_id, player.casefold()), deque(maxlen=PRESENCE_CHANGE_THRESHOLD)
-        )
-        events.append((now, notice))
-        if len(events) < PRESENCE_CHANGE_THRESHOLD:
-            return []
+        key = (group_id, player.casefold())
+        if not joined:
+            self._pending_leaves[key] = (now, notice)
+            return None
 
+        pending_leave = self._pending_leaves.pop(key, None)
+        if pending_leave is None:
+            return None
+
+        _, previous = pending_leave
+        previous.cancelled = True
         notice.cancelled = True
-        cancelled = []
-        for _, previous in events:
-            if not previous.cancelled:
-                previous.cancelled = True
-                cancelled.append(previous)
-        return cancelled
+        return previous
 
     def clear(self) -> None:
-        self._events.clear()
+        self._pending_leaves.clear()

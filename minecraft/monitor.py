@@ -378,9 +378,12 @@ async def _poll_server_state(
                         previous, state, left_player_durations, player=player
                     ),
                     window,
+                    joined=player in state.players,
                     observed_at=observed_at,
                 )
         else:
+            if previous.available != state.available:
+                runtime_state.PRESENCE_WINDOW.clear()
             await broadcast(
                 format_poll_change_card(previous, state, left_player_durations)
             )

@@ -103,9 +103,9 @@ async def _deliver_presence_notice(group_id: int, notice: PresenceNotice) -> boo
 
 
 def enqueue_presence_notice(
-    player: str, message: str, window: float, *, observed_at: float
+    player: str, message: str, window: float, *, joined: bool, observed_at: float
 ) -> None:
-    """记录玩家变化，取消频繁进出通知或将正常通知加入群队列。"""
+    """发送进出通知，并在玩家短时间重进时取消这对通知。"""
 
     try:
         group_id = get_group_id()
@@ -114,11 +114,11 @@ def enqueue_presence_notice(
         return
 
     notice = PresenceNotice(message)
-    for previous in PRESENCE_WINDOW.record(
-        group_id, player, notice, observed_at, window
-    ):
+    previous = PRESENCE_WINDOW.record(
+        group_id, player, notice, observed_at, window, joined=joined
+    )
+    if previous is not None:
         _schedule_presence_recall(previous)
-    if notice.cancelled:
         return
     _enqueue_group_message(group_id, ensure_group_message_worker(group_id), notice)
 
